@@ -128,13 +128,6 @@
   const COMP_RE = /\b(competitions?|compet[ie]|hackathons?|\w*-?a-?thons?|ideathons?|datathons?|challenges?|contests?|olympiads?|case[- ]?comps?|case study competition|championships?|tournaments?|prize pool|prizes?|bounty|grand finale|qualifier|round 1|cash prize|pitch(?:ing)? fest|startup fest)\b/i;
   const NOT_COMP_RE = /\b(ph\.?\s?d|defen[cs]e|thesis|viva|seminar|colloquium|lecture|course|assignment|quiz|exam|tutorial|webinar|placement talk|alumni talk|hostel|mess)\b/i;
   const isCompetition = (m) => !m.course && COMP_RE.test(m.subj) && !NOT_COMP_RE.test(m.subj) && !/\bmarathons?\b/i.test(m.subj);
-  // replies about internships you applied for (personal build only: INTERNSHIPS is switched off in the public one)
-  const INTERNSHIPS = false;
-  const INTERN_RE = /\b(intern(?:ship)?s?|research (?:intern\w*|positions?|opportunit\w*|projects?|assistant\w*|stay|visit)|summer (?:research|program\w*|school|student)|winter (?:research|program\w*|project)|visiting (?:student|researcher|research)|surf)\b/i;
-  function internOf(m) {
-    if (!INTERNSHIPS || m.course || m.tag || (m.cat === "notice" && /iitb\.ac\.in$/i.test(m.email) && !/^\s*re\s*:/i.test(m.subj)) || !INTERN_RE.test(m.subj)) return "";
-    return /\bsummer\b|20\d\d research/i.test(m.subj) ? "summer" : /\bwinter\b/i.test(m.subj) ? "winter" : "other";
-  }
   function categoryOf(m) {
     if (m.course) return "course";
     if (m.tag || NOTICE_FROM.test(m.from) || NOTICE_FROM.test(m.email)) return "notice";
@@ -216,10 +209,6 @@
         flat.push(m);
       }
     }
-    // once someone has answered about an internship, their later mails (a call link, a new subject) belong there too
-    const contacts = new Map();
-    for (const m of flat) { m.intern = m.sent ? "" : internOf(m); if (m.intern && m.email) contacts.set(m.email.toLowerCase(), m.intern); }
-    for (const m of flat) if (!m.intern && !m.sent && m.email && !m.tag && !m.course && contacts.has(m.email.toLowerCase())) m.intern = contacts.get(m.email.toLowerCase());
     flat.sort((a, b) => b.ts - a.ts || +b.uid - +a.uid);
     byKey = new Map(flat.map((m) => [m.mbox + ":" + m.uid, m]));
     eventsDirty = true;
@@ -922,8 +911,8 @@
     if (view.unread) f.unread = true;
     if (view.att) f.att = true;
     if (view.flagged) f.flagged = true;
-    const hideMuted = settings.hideMuted && view.cat !== "notice" && !view.q && !view.comp && !view.flagged && !view.intern;
-    let rows = flat.filter((m) => (view.cat === "all" ? view.q || !m.sent : m.cat === view.cat) && (!view.course || m.course === view.course) && (!view.comp || m.comp) && (!view.intern || (m.intern && (view.intern === true || m.intern === view.intern)))
+    const hideMuted = settings.hideMuted && view.cat !== "notice" && !view.q && !view.comp && !view.flagged;
+    let rows = flat.filter((m) => (view.cat === "all" ? view.q || !m.sent : m.cat === view.cat) && (!view.course || m.course === view.course) && (!view.comp || m.comp)
       && !(hideMuted && mutedTags.has(m.tag)) && matches(m, f));
     if (view.q && bodies.q === view.q && bodies.rows) {
       const have = new Set(rows.map((m) => m.mbox + ":" + m.uid));
@@ -970,7 +959,7 @@
     if (view.q) foot.push('<a data-native title="the webmail\'s own search">Use webmail search</a>');
       panel.innerHTML = `<div class="bs-h"><div class="bs-h1">${view.course ? `<span class="bs-cdot" style="width:9px;height:9px;border-radius:50%;background:${colorOf(view.course)}"></span>` : ""}<b>${title}</b><button class="bs-x" title="Close (Esc)">×</button></div>
       <div class="bs-meta">${meta}</div>
-      <div class="bs-chips">${view.intern ? chip("iall", "All", view.intern === true) + chip("isummer", "Summer", view.intern === "summer") + chip("iwinter", "Winter", view.intern === "winter") : view.course || view.comp || view.flagged ? "" : chip("all", "All", view.cat === "all") + chip("course", "Courses", view.cat === "course") + chip("notice", "Notices", view.cat === "notice") + chip("people", "People", view.cat === "people") + (view.q ? chip("sent", "Sent", view.cat === "sent") : "")}${chip("unread", "Unread", view.unread)}${chip("att", "Files", view.att)}</div>
+      <div class="bs-chips">${view.course || view.comp || view.flagged ? "" : chip("all", "All", view.cat === "all") + chip("course", "Courses", view.cat === "course") + chip("notice", "Notices", view.cat === "notice") + chip("people", "People", view.cat === "people") + (view.q ? chip("sent", "Sent", view.cat === "sent") : "")}${chip("unread", "Unread", view.unread)}${chip("att", "Files", view.att)}</div>
       ${status.building ? `<div class="bs-bar"><i style="width:${pct}%"></i></div>` : ""}</div>
       <div class="bs-list">${courseEv.length ? `<div class="bs-group">Coming up</div>` + courseEv.map((e) => evCard(e, "c" + allEvents().indexOf(e))).join("") + '<div class="bs-group">All mails</div>' : ""}${list}</div>
       ${foot.length ? `<div class="bs-foot">${foot.join("")}</div>` : ""}`;
@@ -983,7 +972,6 @@
       const k = b.dataset.chip;
       if (k === "unread") view.unread = !view.unread;
       else if (k === "att") view.att = !view.att;
-      else if (k[0] === "i" && view.intern) view.intern = k === "iall" ? true : k.slice(1);
       else { view.cat = k; view.course = ""; view.title = { all: "", course: "Courses", notice: "Notices", people: "People" }[k] || (view.q ? "" : view.title); }
       sel = -1; renderPanel(); renderSide();
     }));
@@ -1188,8 +1176,8 @@
     const count = (pred) => flat.reduce((n, m) => n + (pred(m) ? 1 : 0), 0);
     const unread = (cat) => count((m) => !m.seen && !m.sent && (!cat || m.cat === cat) && !(settings.hideMuted && cat !== "notice" && mutedTags.has(m.tag)));
     const isOn = (k, course) => !!view && ((k === "calendar" && view.mode === "calendar") || (k === "attachments" && view.mode === "attachments")
-      || (k === "comp" && view.comp) || (k === "intern" && view.intern) || (k === "flagged" && view.flagged) || (k === "unread" && view.unread && !view.q && view.cat === "all")
-      || (course ? view.course === course : view.mode === "list" && !view.q && !view.course && !view.unread && !view.comp && !view.flagged && !view.intern && view.cat === k));
+      || (k === "comp" && view.comp) || (k === "flagged" && view.flagged) || (k === "unread" && view.unread && !view.q && view.cat === "all")
+      || (course ? view.course === course : view.mode === "list" && !view.q && !view.course && !view.unread && !view.comp && !view.flagged && view.cat === k));
     const item = (key, icon, bg, label, n, u, course = "") => `<div class="bs-i${isOn(key, course) ? " on" : ""}" data-v="${key}" ${course ? `data-course="${esc(course)}"` : ""}>
       ${icon ? `<svg class="ic" viewBox="0 0 24 24">${ICONS[icon]}</svg>` : bg ? `<span class="bs-cdot" style="background:${bg}"></span>` : ""}<span class="n">${esc(label)}</span>${u ? `<span class="c u">${u}</span>` : n ? `<span class="c">${n}</span>` : ""}</div>`;
     const soon = upcoming(21);
@@ -1202,7 +1190,6 @@
       ${item("course", "book", null, "Courses", 0, unread("course"))}
       ${item("notice", "bell", null, "Notices", 0, unread("notice"))}
       ${item("people", "user", null, "People", 0, unread("people"))}
-      ${INTERNSHIPS ? item("intern", "brief", null, "Internships", count((m) => m.intern), count((m) => m.intern && !m.seen)) : ""}
       ${item("comp", "trophy", null, "Competitions", 0, count((m) => m.comp && !m.seen))}
       ${item("unread", "inbox", null, "All unread", 0, unread())}
       ${item("attachments", "clip", null, "Files", 0, 0)}
@@ -1226,7 +1213,6 @@
       else if (v === "attachments") openView({ mode: "attachments", att: true, title: "Files" });
       else if (v === "unread") openView({ unread: true, title: "All unread" });
       else if (v === "comp") openView({ comp: true, title: "Competitions" });
-      else if (v === "intern") openView({ intern: true, title: "Internships" });
       else if (v === "flagged") openView({ flagged: true, title: "Flagged" });
       else if (v === "courseX") openView({ cat: "course", course: el.dataset.course, title: el.dataset.course });
       else openView({ cat: v, title: { course: "Courses", notice: "Notices", people: "People" }[v] });
@@ -1414,7 +1400,7 @@
     if (Date.now() - gPending < 1200) {
       gPending = 0;
       const go = { u: () => openView({ unread: true, title: "All unread" }), c: () => openView({ cat: "course", title: "Courses" }),
-        n: () => openView({ cat: "notice", title: "Notices" }), x: () => openView({ comp: true, title: "Competitions" }), i: () => INTERNSHIPS && openView({ intern: true, title: "Internships" }), f: () => openView({ flagged: true, title: "Flagged" }), p: () => openView({ cat: "people", title: "People" }),
+        n: () => openView({ cat: "notice", title: "Notices" }), x: () => openView({ comp: true, title: "Competitions" }), f: () => openView({ flagged: true, title: "Flagged" }), p: () => openView({ cat: "people", title: "People" }),
         d: () => openCalendar(), a: () => openView({ mode: "attachments", att: true, title: "Files" }) }[e.key];
       if (go) { e.preventDefault(); go(); }
     }
