@@ -33,9 +33,29 @@ in one long list. Webmail+ fixes that from inside the page you already use. No n
   and talks.
 - **Files finder**: every mail with an attachment, grouped by course, with direct downloads.
 - **Mute mailing lists** like `[S.Events]` so they stop cluttering the Inbox (nothing is deleted).
+- **Plain-English search.** Type what you remember, like `the mail about changing the DS 203 project groups`.
+  Mails are ranked by how many of your words (or close ones: groups/teams, changed/revised) they share; press
+  **Enter** to also read inside the closest mails, since many course mails share one subject.
+- **Google Calendar button** on every calendar entry, next to the `.ics` download.
 - **Mark a whole view as read**, and keyboard shortcuts (press `?`).
 - **Minimal theme** for the whole webmail with light and dark mode. Untick "Webmail+ look" in the
   sidebar to get the stock design back.
+
+### On-device AI (optional)
+
+If your Chrome has its built-in AI model (Gemini Nano, Chrome 148 or newer on most Windows, Mac and Linux
+laptops with 16 GB RAM or a decent GPU), Webmail+ also gives you:
+
+- **TL;DR**: a one-line summary on top of long circulars and course mails, cached so it is written once.
+- **Smarter search**: after you press Enter on a plain-English search, the model picks the mail you mean.
+- **Reply drafts**: pick "Thanks", "Ask for an extension", "Ask a doubt"… or type a few words, get a short
+  draft, edit it, then "Use in reply" puts it at the top of the reply.
+- **Find date**: for course mails the calendar couldn't read a date from, the model suggests one and you confirm it.
+
+It all runs on your laptop through Chrome's Prompt API: no API key, no account, and no mail is sent anywhere.
+The first time, Chrome downloads the model (a few GB, once); the sidebar shows a **Download the model** link
+if it is needed. On slower laptops a TL;DR takes a few seconds and appears as it is written. Untick
+**On-device AI** in the sidebar to switch it all off. In browsers without the model nothing changes.
 
 <table>
 <tr><td><img src="docs/calendar.png" alt="Deadline calendar"></td><td><img src="docs/calendar-dark.png" alt="Calendar in dark mode"></td></tr>
@@ -70,8 +90,10 @@ IITB Webmail+ in `chrome://extensions`, then reload webmail.
 - Runs only on `webmail.iitb.ac.in` and uses the session you are already logged in with. It never
   asks for or sees your password or SSO token.
 - Your mail list (subjects, senders, dates) is kept in your own browser's local storage, per account.
-- Nothing is sent anywhere else: no server, no analytics, no third-party requests.
-- Mail bodies are read only for recent course and notice mails (to find dates), using the webmail's
+- Nothing is sent anywhere else: no server, no analytics, no third-party requests. The optional AI features
+  use the model built into Chrome on your own laptop.
+- Mail bodies are read only for recent course and notice mails (to find dates), the closest matches of a
+  plain-English search after you press Enter, and the mail you open (for a TL;DR), using the webmail's
   "view source", which does not mark mail as read.
 
 ## How it works

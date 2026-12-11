@@ -5,10 +5,30 @@
 // - Calendar of quiz / assignment deadlines read from course and notice mails; you choose what shows
 // - Attachments finder, mute mailing lists, mark a whole view as read, keyboard shortcuts (press ?)
 // - A cleaner look for the whole webmail (theme.css), switchable off in the sidebar
+// - Optional on-device AI (Chrome's built-in model): TL;DR on long mails, plain-English search, reply drafts,
+//   dates for course mails the calendar couldn't read
 // Everything uses your logged-in session and stays in your browser; nothing leaves webmail.iitb.ac.in.
 (() => {
   if (!window.rcmail || rcmail.env.task !== "mail" || window.__bsLoaded) return;
   window.__bsLoaded = true;
+  // a reply drafted with on-device AI ("Use in reply") lands at the top of the reply you just opened
+  if (rcmail.env.action === "compose") {
+    let d = null;
+    try { d = JSON.parse(localStorage.getItem("bs-ai-draft") || "null"); localStorage.removeItem("bs-ai-draft"); } catch {}
+    if (d && Date.now() - d.at < 3 * 60 * 1000 && (!rcmail.env.compose_mode || rcmail.env.compose_mode === "reply")) {
+      const put = (tries) => {
+        const ed = window.tinymce && window.tinymce.get && window.tinymce.get("composebody");
+        const ta = document.querySelector("#composebody");
+        if (ed && !ed.isHidden() && ed.getBody()) {
+          const html = d.text.split(/\n{2,}/).map((p) => "<p>" + p.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]).replace(/\n/g, "<br>") + "</p>").join("");
+          ed.selection.setCursorLocation(ed.getBody(), 0); ed.insertContent(html);
+        } else if (ta && (!ed || ed.isHidden())) {
+          ta.value = d.text + "\n\n" + ta.value; ta.focus(); ta.setSelectionRange(0, 0); ta.scrollTop = 0;
+        } else if (tries < 40) setTimeout(() => put(tries + 1), 250);
+      };
+      setTimeout(() => put(0), 300);
+    }
+  }
   if (rcmail.env.framed || window.top !== window) return; // not inside the preview frame
 
   const PARALLEL = 6;
@@ -657,6 +677,14 @@
       update();
     } finally { scanning = false; }
   }
+  // a Google Calendar "add event" page with the details filled in; you press Save there
+  function gcalUrl(e) {
+    const f = (ts) => new Date(ts).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+    const day = (ts) => { const d = new Date(ts); return d.getFullYear() + String(d.getMonth() + 1).padStart(2, "0") + String(d.getDate()).padStart(2, "0"); };
+    const dates = e.hasTime ? f(e.ts - 3600 * 1000) + "/" + f(e.ts) : day(e.ts) + "/" + day(e.ts + DAY);
+    return "https://calendar.google.com/calendar/render?" + new URLSearchParams({ action: "TEMPLATE", text: (e.course ? e.course + ": " : "") + e.title, dates,
+      details: (e.detail && e.detail !== e.title ? e.detail + "\n" : "") + (e.m ? "From " + e.m.from + " (IITB webmail)" : "") });
+  }
   function icsFor(list) {
     const f = (ts) => new Date(ts).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
     const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//webmail-plus//EN"];
@@ -734,6 +762,151 @@
     return out;
   }
 
+
+  // ---------- plain-English search ("the mail about changing the DS 203 project groups") ----------
+  // A sentence rarely matches word for word, so it is scored loosely: each meaningful word (or a close
+  // relative: group/team, changed/revised) that appears in the subject or sender adds to a mail's score.
+  // With on-device AI, pressing Enter then lets the model pick the best match from the top few.
+  const STOP = new Set(("a an the of to for in on at by from with about regarding re mail mails email emails message messages msg that which who whom "
+    + "where when what whats is was were be been being it its this those these there my me i we our us you your sent send got get find show search "
+    + "look looking any some one did do does said says told asked had has have will would should can could please pls thing stuff all").split(" "));
+  const stem = (w) => (w.length > 4 ? w.replace(/(?:ings?|ied|ies|ed|es|s)$/, "") : w);
+  const RELATED = { group: ["team"], team: ["group"], chang: ["revis", "updat", "modif", "shift", "swap", "reschedul", "moved"], revis: ["chang", "updat"],
+    updat: ["chang", "revis"], deadline: ["due", "extend", "extension", "lastdate"], due: ["deadline"], extension: ["extend", "deadline"], extend: ["extension", "deadline"],
+    exam: ["quiz", "midsem", "endsem", "test"], quiz: ["exam", "test"], test: ["quiz", "exam"], midsem: ["exam"], endsem: ["exam"],
+    cancel: ["postpon", "reschedul", "noclass"], postpon: ["cancel", "reschedul"], mark: ["grade", "result", "score"], grade: ["mark", "result"],
+    result: ["mark", "grade"], score: ["mark"], assignment: ["homework", "hw"], homework: ["assignment", "hw"], lab: ["practical"],
+    talk: ["seminar", "lecture", "webinar"], seminar: ["talk", "webinar"], hackathon: ["competition", "challenge"], competition: ["hackathon", "contest", "challenge"],
+    fee: ["payment", "pay"], form: ["regist", "googleform"], regist: ["form", "signup"], slide: ["lecture", "notes"], note: ["slide"], venue: ["room", "hall"],
+    room: ["venue", "hall"], class: ["lecture"], lecture: ["class"] };
+  // "cancelled" -> cancel, "grades" -> grade: find the entry a word starts with
+  function related(t) {
+    for (const k in RELATED) if (t.startsWith(k) || (t.length >= 4 && k.startsWith(t))) return [k, ...RELATED[k]];
+    return [];
+  }
+  const naturalQuery = (q) => !!q && !/\b\w+:\S/.test(q) && (q.match(/\S+/g) || []).length >= 4;
+  function looseTerms(q) {
+    const words = q.replace(/\b([A-Za-z]{2,3})[\s-]?(\d{3}[A-Za-z]?)\b/g, "$1$2").toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+    return [...new Set(words.filter((w) => !STOP.has(w) && (w.length > 2 || /\d/.test(w))).map(stem))];
+  }
+  // how well each word of the query is matched in a piece of text (normalised with norm())
+  function termHits(hay, terms) {
+    return terms.map((t) => {
+      const w = /\d/.test(t) ? 2 : 1; // course codes and numbers ("quiz 2") say the most
+      if (hay.includes(t)) return w;
+      const r = related(t);
+      return r.length && hay.includes(r[0]) ? w : r.slice(1).some((x) => hay.includes(x)) ? 0.7 * w : 0;
+    });
+  }
+  const sum = (a) => a.reduce((x, y) => x + y, 0);
+  const looseScore = (m, terms) => sum(termHits(m.hay, terms));
+
+  // ---------- on-device AI (Chrome's built-in Gemini Nano) ----------
+  // Runs on the laptop through Chrome's Prompt API: no API key, no server, the mail never leaves the browser.
+  // Every AI part is an extra. Where Chrome has no model (other browsers, older Chrome, laptops it can't run on)
+  // nothing changes, and turning "On-device AI" off in the sidebar hides it all.
+  const LM_OPTS = { expectedInputs: [{ type: "text", languages: ["en"] }], expectedOutputs: [{ type: "text", languages: ["en"] }] };
+  const ai = { state: "", lmP: null, progress: 0 };
+  const aiWanted = () => settings.ai !== false;
+  const aiReady = () => aiWanted() && ai.state === "available";
+  async function aiCheck() {
+    try { ai.state = typeof LanguageModel === "undefined" ? "none" : await LanguageModel.availability(LM_OPTS); } catch { ai.state = "none"; }
+    if (ai.state === "unavailable") ai.state = "none";
+    return ai.state;
+  }
+  // the first use downloads the model (once, a few GB); Chrome only starts that from a click
+  async function aiDownload() {
+    ai.state = "downloading"; ai.progress = 0; renderSide();
+    try {
+      const lm = await LanguageModel.create({ ...LM_OPTS, monitor(mon) { mon.addEventListener("downloadprogress", (e) => { ai.progress = e.loaded; renderSide(); }); } });
+      ai.lmP = Promise.resolve(lm);
+      ai.state = "available";
+    } catch (e) { console.warn("[webmail+] AI model download failed", e); await aiCheck(); }
+    update();
+  }
+  // one request at a time: the model is slow on most laptops, and a second request would only wait anyway
+  const aiQueue = [];
+  let aiBusy = false;
+  function aiRun(fn, signal) {
+    return new Promise((resolve, reject) => { aiQueue.push({ fn, resolve, reject, signal }); aiPump(); });
+  }
+  async function aiPump() {
+    if (aiBusy || !aiQueue.length) return;
+    const job = aiQueue.shift();
+    aiBusy = true;
+    try {
+      if (job.signal && job.signal.aborted) throw new DOMException("Stopped", "AbortError");
+      job.resolve(await job.fn());
+    } catch (e) { job.reject(e); }
+    finally { aiBusy = false; aiPump(); }
+  }
+  const baseLM = () => (ai.lmP ||= LanguageModel.create(LM_OPTS).catch((e) => { ai.lmP = null; throw e; }));
+  // each question gets a fresh copy of the session, so earlier mails never leak into the answer
+  function aiAsk(prompt, { schema, signal, onText } = {}) {
+    return aiRun(async () => {
+      let s;
+      try { s = await (await baseLM()).clone({ signal }); } catch (e) { if (e.name === "AbortError") throw e; ai.lmP = null; s = await LanguageModel.create({ ...LM_OPTS, signal }); }
+      try {
+        const opts = { signal, ...(schema && { responseConstraint: schema }) };
+        let out = "";
+        if (onText) for await (const chunk of s.promptStreaming(prompt, opts)) { out += chunk; onText(out); }
+        else out = await s.prompt(prompt, opts);
+        return schema ? JSON.parse(out) : out.trim();
+      } finally { try { s.destroy(); } catch {} }
+    }, signal);
+  }
+  const todayLine = () => "Today is " + new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" }) + ".";
+  // the readable part of a mail: no quoted earlier mails, no long signatures
+  function mailText(s) {
+    s = String(s || "").replace(/\r/g, "");
+    // Moodle forum copies: keep the post, drop the "Course -> Forums -> ..." header and the footer
+    const mo = s.match(/->[^\n]*\n[\s\S]{0,400}?\n-{12,}\n([\s\S]*?)\n-{12,}\n[^\n]*This is a copy of a message/);
+    if (mo) s = mo[1];
+    return s.split("\n").filter((l) => !/^\s*(?:This is a copy of a message posted|Change your (?:forum|notification)|See this post in context|https?:\/\/\S+\s*$)/i.test(l)).join("\n")
+      .replace(/\n(?:On .{5,200}wrote:|-{2,} ?Original Message ?-{2,}|From: .+\nSent: )[\s\S]*$/i, "")
+      .split("\n").filter((l) => !/^\s*>/.test(l)).join("\n")
+      .replace(/[^\S\n]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  // TL;DR: one line on top of long mails, cached per mail
+  const tldrCache = ls.get("bs-ai-tldr", {});
+  function saveTldr(key, t) {
+    tldrCache[key] = t;
+    const keys = Object.keys(tldrCache);
+    if (keys.length > 400) keys.slice(0, keys.length - 400).forEach((k) => delete tldrCache[k]);
+    ls.set("bs-ai-tldr", tldrCache);
+  }
+  const cleanLine = (s) => String(s).replace(/^\s*(?:tl;?dr|summary)\s*[:\-–]\s*/i, "").replace(/^["“]|["”]$/g, "").replace(/\s+/g, " ").trim();
+  function tldr(body, subj, from, opts) {
+    return aiAsk(`Write a TL;DR of this email for a busy IIT Bombay student. One plain sentence, at most 20 words. `
+      + `If the student has to do something, lead with what and by when; otherwise give the main news. Use only facts from the email. No preamble.\n\n`
+      + `From: ${from}\nSubject: ${subj}\n\n${body.slice(0, 2500)}`, opts).then(cleanLine);
+  }
+
+  // reply drafts in the student's voice; you always see and edit them before anything is sent
+  const REPLY_INTENTS = { thanks: "Thank them and confirm you got it", extension: "Politely ask for a short extension of the deadline in this email",
+    attend: "Confirm that you will be there / will do it", doubt: "Ask one short clarifying question about what is unclear in this email", decline: "Politely say you can't make it" };
+  function draftReply(body, subj, from, intent, opts) {
+    return aiAsk(`Write a short email reply from an IIT Bombay student.\nWhat the reply should say: ${intent}\n\n`
+      + `Rules: 2 to 5 sentences, plain text, polite and natural, not stiff. Start with a greeting that fits the sender (for a professor "Dear Prof. <surname>,", `
+      + `for a TA or friend "Hi <first name>,"). No subject line. Do not invent facts, dates or names. End with "Regards," on the last line and nothing after it.\n\n`
+      + `The email you are replying to (from ${from}, subject "${subj}"):\n${body.slice(0, 1800)}`, opts);
+  }
+
+  // a course mail that talks about a quiz or deadline but gives no date the calendar could read
+  async function aiFindDate(m) {
+    const body = mailText(bodyText(await rawSource(m, 300_000))).slice(0, 2500);
+    const sent = new Date(m.ts).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+    const r = await aiAsk(`This email was sent to a student on ${sent}. It mentions a quiz, exam or deadline. Find the date it happens or is due.\n`
+      + `Answer in JSON: found (false if the email gives no date), date as YYYY-MM-DD (work out words like "next Friday" from the sent date), `
+      + `time as HH:MM in 24-hour format or "" if none, what: 2 to 5 words such as "Quiz 2" or "Assignment 3 due".\n\nSubject: ${m.subj}\n\n${body}`,
+    { schema: { type: "object", properties: { found: { type: "boolean" }, date: { type: "string" }, time: { type: "string" }, what: { type: "string" } }, required: ["found", "date", "time", "what"] } });
+    const d = r.found && String(r.date).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!d) return null;
+    const ts = new Date(+d[1], d[2] - 1, +d[3], 12).getTime();
+    if (ts < m.ts - DAY || ts > m.ts + 150 * DAY) return null; // a date the model got badly wrong
+    return { ts, time: /^\d{2}:\d{2}$/.test(r.time) ? r.time : "", what: cleanLine(r.what).slice(0, 60) };
+  }
 
   // ---------- styles for Webmail+ parts (the webmail-wide look is in theme.css) ----------
   const style = document.createElement("style");
@@ -885,6 +1058,7 @@
   // ---------- results panel (over the message list) ----------
   // view: { q, cat: all|course|notice|people, unread, att, course, mode: list|attachments, title }
   let panel, view = null, shown = [], sel = -1, bodies = { q: null, rows: null };
+  let aiPick = { q: null, state: "", rows: null, ctrl: null }; // what on-device AI picked for a plain-English search
   const searchInput = () => document.querySelector('#mailsearchlist input[name="_q"], input#mailsearchform, input[name="_q"]');
   const listRect = () => (document.querySelector("#layout-list") || document.querySelector("#messagelist-content") || document.body).getBoundingClientRect();
   function placePanel() {
@@ -903,7 +1077,7 @@
     renderPanel();
     renderSide();
   }
-  function closePanel() { if (panel) panel.hidden = true; view = null; sel = -1; renderSide(); }
+  function closePanel() { if (panel) panel.hidden = true; view = null; sel = -1; if (aiPick.ctrl) aiPick.ctrl.abort(); aiPick = { q: null, state: "", rows: null, ctrl: null }; renderSide(); }
   window.addEventListener("resize", () => { if (panel && !panel.hidden) placePanel(); if (cal && !cal.hidden) placeCalendar(); });
 
   function currentRows() {
@@ -912,8 +1086,28 @@
     if (view.att) f.att = true;
     if (view.flagged) f.flagged = true;
     const hideMuted = settings.hideMuted && view.cat !== "notice" && !view.q && !view.comp && !view.flagged;
-    let rows = flat.filter((m) => (view.cat === "all" ? view.q || !m.sent : m.cat === view.cat) && (!view.course || m.course === view.course) && (!view.comp || m.comp)
-      && !(hideMuted && mutedTags.has(m.tag)) && matches(m, f));
+    const inView = (m) => (view.cat === "all" ? view.q || !m.sent : m.cat === view.cat) && (!view.course || m.course === view.course) && (!view.comp || m.comp)
+      && !(hideMuted && mutedTags.has(m.tag));
+    if (naturalQuery(view.q)) {
+      // a sentence: closest mails first, and the ones on-device AI picked (after Enter) above them
+      const terms = looseTerms(view.q), need = terms.length >= 3 ? 1.5 : 1, scored = [];
+      const g = { ...f, terms: [] };
+      const deep = aiPick.q === view.q && aiPick.deep; // after Enter: the words inside the top mails count too
+      for (const m of flat) if (inView(m) && matches(m, g)) {
+        const k = m.mbox + ":" + m.uid, sc = deep && deep.has(k) ? deep.get(k) : looseScore(m, terms);
+        if (sc >= need) scored.push([sc, m]);
+      }
+      scored.sort((a, b) => b[0] - a[0] || b[1].ts - a[1].ts);
+      let rows = scored.map((x) => x[1]), picked = 0;
+      if (aiPick.q === view.q && aiPick.rows && aiPick.rows.length) {
+        // picks are kept as "mbox:uid": the index may have been re-read since
+        const top = aiPick.rows.map((k) => byKey.get(k)).filter((m) => m && inView(m)), set = new Set(top);
+        rows = top.concat(rows.filter((m) => !set.has(m)));
+        picked = top.length;
+      }
+      return { rows, f: { ...f, terms }, natural: true, picked };
+    }
+    let rows = flat.filter((m) => inView(m) && matches(m, f));
     if (view.q && bodies.q === view.q && bodies.rows) {
       const have = new Set(rows.map((m) => m.mbox + ":" + m.uid));
       rows = rows.concat(bodies.rows.filter((m) => !have.has(m.mbox + ":" + m.uid) && (view.cat === "all" ? view.q || !m.sent : m.cat === view.cat)))
@@ -933,7 +1127,7 @@
 
   function renderPanel() {
     if (!panel || panel.hidden || !view) return;
-    const { rows, f } = currentRows();
+    const { rows, f, natural, picked } = currentRows();
     shown = rows;
     const hl = highlighter(f.terms.concat(f.from, f.subject));
     const pct = status.total ? Math.round((100 * status.done) / status.total) : 0;
@@ -950,11 +1144,21 @@
       rows.slice(0, MAX_SHOWN).forEach((m, i) => { const g = m.course || "Other"; if (!groups.has(g)) groups.set(g, []); groups.get(g).push([m, i]); });
       list = [...groups.entries()].sort((a, b) => (a[0] === "Other") - (b[0] === "Other") || a[0].localeCompare(b[0]))
         .map(([g, items]) => `<div class="bs-group">${esc(g)} · ${items.length}</div>` + items.map(([m, i]) => rowHtml(m, i, hl)).join("")).join("");
+    } else if (natural) {
+      const shownRows = rows.slice(0, MAX_SHOWN);
+      list = (picked ? `<div class="bs-group">Best match${picked > 1 ? "es" : ""} · on-device AI</div>` + shownRows.slice(0, picked).map((m, i) => rowHtml(m, i, hl)).join("") : "")
+        + (shownRows.length > picked ? `<div class="bs-group">${picked ? "Other close matches" : "Closest matches"}</div>` + shownRows.slice(picked).map((m, i) => rowHtml(m, i + picked, hl)).join("") : "");
     } else list = rows.slice(0, MAX_SHOWN).map((m, i) => rowHtml(m, i, hl)).join("");
     if (rows.length > MAX_SHOWN) list += `<div class="bs-empty">Showing the newest ${MAX_SHOWN}. Add a word or filter to narrow it down.</div>`;
     const courseEv = view.course ? upcoming(60).filter((e) => e.course === view.course) : [];
     const foot = [];
-    if (view.q) foot.push(bodies.q === view.q ? (bodies.rows ? "Includes matches inside mail bodies." : "Also checking inside mail bodies…") : "Press Enter to also search inside mail bodies.");
+    if (natural) foot.push(aiPick.q === view.q && aiPick.state === "reading" ? "Reading the closest mails…"
+      : aiPick.q === view.q && aiPick.state === "read" ? "Ranked by what the closest mails say."
+      : aiPick.q === view.q && aiPick.state === "thinking" ? "On-device AI is picking the best match… (can take a little while on some laptops)"
+      : aiPick.q === view.q && aiPick.state === "done" ? (picked ? "On-device AI picked the best match. Always glance at the mail." : "On-device AI found no clear match, so these are the closest by wording.")
+      : aiPick.q === view.q && aiPick.state === "error" ? "On-device AI couldn't answer this time; these are the closest by wording."
+      : aiReady() ? "Press Enter to read these mails and let on-device AI pick the best match." : "Press Enter to also read inside the closest mails.");
+    else if (view.q) foot.push(bodies.q === view.q ? (bodies.rows ? "Includes matches inside mail bodies." : "Also checking inside mail bodies…") : "Press Enter to also search inside mail bodies.");
     if (unreadN) foot.push(`<a data-markread>Mark ${unreadN > 1 ? "all " + unreadN : "it"} as read</a>`);
     if (view.q) foot.push('<a data-native title="the webmail\'s own search">Use webmail search</a>');
       panel.innerHTML = `<div class="bs-h"><div class="bs-h1">${view.course ? `<span class="bs-cdot" style="width:9px;height:9px;border-radius:50%;background:${colorOf(view.course)}"></span>` : ""}<b>${title}</b><button class="bs-x" title="Close (Esc)">×</button></div>
@@ -964,6 +1168,70 @@
       <div class="bs-list">${courseEv.length ? `<div class="bs-group">Coming up</div>` + courseEv.map((e) => evCard(e, "c" + allEvents().indexOf(e))).join("") + '<div class="bs-group">All mails</div>' : ""}${list}</div>
       ${foot.length ? `<div class="bs-foot">${foot.join("")}</div>` : ""}`;
     wirePanel();
+  }
+
+  // Enter on a sentence: read the top mails themselves (many course mails share one subject, like Moodle's
+  // "Course Project Instructions"), re-rank by what they say, then let on-device AI pick the one you mean
+  const mailBodies = new Map(); // "mbox:uid" -> readable text, for this page visit
+  async function bodyOf(m) {
+    const k = m.mbox + ":" + m.uid;
+    if (!mailBodies.has(k)) mailBodies.set(k, mailText(bodyText(await rawSource(m, 200_000))).slice(0, 4000));
+    return mailBodies.get(k);
+  }
+  function bestLine(body, terms) {
+    const words = terms.filter((t) => !/\d/.test(t)).length ? terms.filter((t) => !/\d/.test(t)) : terms; // a course code is in every line of a course mail
+    let best = "", bs = -1;
+    for (const line of body.split(/(?<=[.!?])\s+|\n+/)) {
+      if (line.length < 12) continue;
+      const v = sum(termHits(norm(line), words));
+      if (v > bs) { bs = v; best = line; }
+    }
+    return best.replace(/\s+/g, " ").slice(0, 200);
+  }
+  async function aiSearch(q) {
+    if (aiPick.ctrl) aiPick.ctrl.abort();
+    const ctrl = new AbortController();
+    aiPick = { q, state: "reading", rows: null, ctrl, deep: null };
+    const terms = looseTerms(q);
+    const cands = currentRows().rows.slice(0, 30);
+    if (!cands.length) { aiPick.state = ""; return renderPanel(); }
+    renderPanel();
+    const deep = new Map(), texts = new Map();
+    for (let i = 0; i < cands.length; i += 4) {
+      await Promise.all(cands.slice(i, i + 4).map(async (m) => {
+        try {
+          const b = await bodyOf(m), inBody = termHits(norm(b), terms), inSubj = termHits(m.hay, terms);
+          texts.set(m.mbox + ":" + m.uid, b);
+          deep.set(m.mbox + ":" + m.uid, sum(inSubj.map((v, i) => Math.max(v, 0.8 * inBody[i]))));
+        } catch { deep.set(m.mbox + ":" + m.uid, looseScore(m, terms)); }
+      }));
+      if (ctrl.signal.aborted || aiPick.q !== q) return;
+    }
+    aiPick.deep = deep;
+    if (!aiReady()) { aiPick.state = "read"; sel = -1; return renderPanel(); }
+    aiPick.state = "thinking";
+    renderPanel();
+    // the top 8 after reading, one line each: date | sender | subject | the line that matches best
+    const top = currentRows().rows.slice(0, 8);
+    const day = (ts) => new Date(ts).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+    const lines = top.map((m, i) => `${i + 1}. ${day(m.ts)} | ${m.sent ? "to " : ""}${m.from.replace(/\s*\(via[^)]*\)?/i, "").slice(0, 40)} | ${m.subj.slice(0, 100)}`
+      + (texts.has(m.mbox + ":" + m.uid) ? ` | "${bestLine(texts.get(m.mbox + ":" + m.uid), terms)}"` : "")).join("\n");
+    try {
+      // numbers limited to the list (a small model otherwise answers "10" for a list of 8)
+      const nums = top.map((_, i) => i + 1);
+      const r = await aiAsk(`${todayLine()} A student is searching their inbox for: "${q}"\n\nMails (number. date | sender | subject | a line from the mail):\n${lines}\n\n`
+        + `Which mail is the student looking for? Reply with JSON {"best": <number of the best mail>, "also": [<numbers of other mails that could fit>]}. Use 0 for best if none fits.`,
+      { signal: ctrl.signal, schema: { type: "object", properties: { best: { type: "integer", enum: [0, ...nums] }, also: { type: "array", items: { type: "integer", enum: nums }, maxItems: 2 } }, required: ["best", "also"] } });
+      if (aiPick.q !== q) return;
+      const picks = r.best ? [...new Set([r.best, ...(r.also || [])])].filter((n) => n >= 1 && n <= top.length).map((n) => top[n - 1].mbox + ":" + top[n - 1].uid) : [];
+      Object.assign(aiPick, { state: "done", rows: picks, ctrl: null });
+    } catch (e) {
+      if (aiPick.q !== q || e.name === "AbortError") return;
+      console.warn("[webmail+] AI search failed", e);
+      Object.assign(aiPick, { state: "error", ctrl: null });
+    }
+    sel = -1;
+    renderPanel();
   }
 
   function wirePanel() {
@@ -1039,7 +1307,7 @@
         <div class="side"><h3>Next 2 weeks</h3>${next.length ? next.map((e) => evCard(e, "c" + allEvents().indexOf(e))).join("") : '<div class="bs-empty">Nothing coming up with these filters.</div>'}
         ${chk.length ? `<h3 style="margin-top:18px">Check these · ${chk.length}</h3><div class="bs-more" style="font-size:12px;color:var(--bs-mut);margin:-2px 0 6px">Course mails about a quiz or deadline where no date could be read.</div>`
           + chk.slice(0, 12).map((c, i) => `<div class="bs-chk" data-chk="${i}"><div class="t">${courseChip(c.course)} <b>${esc(c.title)}</b></div>
-            <div class="s">${esc(c.detail)}</div><div class="a"><a data-open>Open</a><a data-add>Add date</a><a data-dismiss>Dismiss</a></div></div>`).join("") : ""}
+            <div class="s">${esc(c.detail)}</div><div class="a"><a data-open>Open</a>${aiReady() ? '<a data-aidate title="On-device AI reads the mail and suggests the date; you confirm it">Find date</a>' : ""}<a data-add>Add date</a><a data-dismiss>Dismiss</a></div></div>`).join("") : ""}
         <div class="bs-more" style="font-size:12px;color:var(--bs-mut);margin-top:8px">Dates are read from your course and notice mails (start dates are left out). Always check the mail itself.</div></div></div>`;
     cal.querySelector(".bs-x").onclick = closeCalendar;
     cal.querySelectorAll("[data-nav]").forEach((b) => (b.onclick = () => {
@@ -1059,6 +1327,18 @@
       el.querySelector("[data-open]").onclick = () => { closeCalendar(); openMail(c.m); };
       el.querySelector("[data-add]").onclick = () => addEventModal(Date.now(), { title: c.title, course: c.course, type: QUIZ_RE.test(c.title + " " + c.detail) ? "quiz" : "deadline", dismiss: c.id });
       el.querySelector("[data-dismiss]").onclick = () => hideEvent(c.id);
+      const fd = el.querySelector("[data-aidate]");
+      if (fd) fd.onclick = async () => {
+        if (fd.dataset.busy) return;
+        fd.dataset.busy = 1; fd.textContent = "Reading the mail…";
+        try {
+          const r = await aiFindDate(c.m);
+          if (!r) { fd.textContent = "No date in it"; return; }
+          fd.textContent = "Find date"; delete fd.dataset.busy;
+          addEventModal(r.ts, { title: (r.what && !/^(quiz|exam|deadline|assignment)$/i.test(r.what) ? r.what : c.title), course: c.course, time: r.time,
+            type: QUIZ_RE.test(r.what + " " + c.title + " " + c.detail) ? "quiz" : "deadline", dismiss: c.id, note: "Date suggested by on-device AI from the mail. Check it before adding." });
+        } catch (e) { console.warn("[webmail+] find date failed", e); fd.textContent = "Couldn't read it"; }
+      };
     });
     cal.querySelectorAll(".day").forEach((d) => (d.onclick = () => addEventModal(+d.dataset.day)));
   }
@@ -1073,7 +1353,7 @@
     pop.innerHTML = `<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">${courseChip(e.course)}<span class="bs-chip" style="margin:0">${esc(TYPES[e.type] || "Date")}</span></div>
       <h5>${esc(e.title)}</h5><div class="m">${esc(showWhen(e.ts, e.hasTime))}</div>
       ${e.detail && e.detail !== e.title ? `<div class="m">${esc(e.detail)}</div>` : ""}${e.src ? `<div class="m q">“${esc(e.src)}”</div>` : ""}${e.m ? `<div class="m">From ${esc(e.m.from)}</div>` : ""}
-      <div class="a">${e.m ? '<button class="bs-btn" data-open>Open mail</button>' : ""}<button class="bs-btn ghost" data-ics>Add to calendar</button>
+      <div class="a">${e.m ? '<button class="bs-btn" data-open>Open mail</button>' : ""}<button class="bs-btn ghost" data-gcal title="Opens Google Calendar with this filled in">Google Calendar</button><button class="bs-btn ghost" data-ics title="Download for Apple Calendar or Outlook">.ics</button>
       <button class="bs-btn ghost" data-hide>${e.manual ? "Delete" : "Hide"}</button></div>`;
     document.body.appendChild(pop);
     const r = anchor.getBoundingClientRect();
@@ -1082,6 +1362,7 @@
     const o = pop.querySelector("[data-open]");
     if (o) o.onclick = () => { closePop(); closeCalendar(); openMail(e.m); };
     pop.querySelector("[data-ics]").onclick = () => icsFor(e);
+    pop.querySelector("[data-gcal]").onclick = () => window.open(gcalUrl(e), "_blank", "noopener");
     pop.querySelector("[data-hide]").onclick = () => { closePop(); e.manual ? removeManual(e.id) : hideEvent(e.id); };
     setTimeout(() => document.addEventListener("mousedown", function off(ev) { if (pop && !pop.contains(ev.target)) { closePop(); document.removeEventListener("mousedown", off); } }), 0);
   }
@@ -1097,9 +1378,9 @@
   function addEventModal(ts, preset = {}) {
     const d = new Date(ts), iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     const courses = settings.myCourses || [...detectedCourses.keys()].sort();
-    showModal(`<h3>Add to calendar</h3><div class="sub">Your own entry; only you see it.</div>
+    showModal(`<h3>Add to calendar</h3><div class="sub">${esc(preset.note || "Your own entry; only you see it.")}</div>
       <input type="text" data-f="title" placeholder="e.g. EE 229 Assignment 2 due" value="${esc(preset.title || "")}" style="width:100%;box-sizing:border-box">
-      <div class="row"><input type="date" data-f="date" value="${iso}"><input type="time" data-f="time">
+      <div class="row"><input type="date" data-f="date" value="${iso}"><input type="time" data-f="time" value="${esc(preset.time || "")}">
         <select data-f="type">${Object.keys(TYPES).map((k) => `<option value="${k}"${k === (preset.type || "deadline") ? " selected" : ""}>${TYPES[k]}</option>`).join("")}</select>
         <select data-f="course"><option value="">No course</option>${courses.map((c) => `<option${c === preset.course ? " selected" : ""}>${esc(c)}</option>`).join("")}</select></div>
       <div class="end"><button class="bs-btn ghost" data-cancel>Cancel</button><button class="bs-btn" data-save>Add</button></div>`, (m) => {
@@ -1206,7 +1487,10 @@
       ${sideOpen.lists ? tagList.map(([t, n]) => `<div class="bs-i" data-tag="${esc(t)}" title="Click to ${mutedTags.has(t) ? "unmute" : "mute"}">
         <span class="n" style="${mutedTags.has(t) ? "opacity:.5;text-decoration:line-through" : ""}">${esc(t)}</span><span class="c">${n}</span></div>`).join("")
         + `<div class="bs-more"><label><input type="checkbox" data-set="hideMuted" ${settings.hideMuted ? "checked" : ""}> Hide muted lists from Inbox</label></div>` : ""}
-      <div class="bs-more" style="margin-top:12px"><label><input type="checkbox" data-set="theme" ${settings.theme ? "checked" : ""}> Webmail+ look</label></div>`;
+      <div class="bs-more" style="margin-top:12px"><label><input type="checkbox" data-set="theme" ${settings.theme ? "checked" : ""}> Webmail+ look</label></div>
+      ${ai.state && ai.state !== "none" ? `<div class="bs-more"><label title="TL;DR on long mails, plain-English search, reply drafts. Runs on this laptop with Chrome's built-in model; nothing is sent anywhere."><input type="checkbox" data-set="ai" ${aiWanted() ? "checked" : ""}> On-device AI</label>
+        ${!aiWanted() ? "" : ai.state === "downloading" ? `<div style="margin:2px 0 0 22px">Downloading the model${ai.progress ? " · " + Math.round(ai.progress * 100) + "%" : "…"}</div>`
+          : ai.state === "downloadable" ? `<div style="margin:2px 0 0 22px"><a data-aidl>Download the model</a> (one time)</div>` : ""}</div>` : ""}`;
     side.querySelectorAll("[data-v]").forEach((el) => (el.onclick = () => {
       const v = el.dataset.v;
       if (v === "calendar") openCalendar();
@@ -1222,6 +1506,8 @@
     side.querySelectorAll("[data-editcourses]").forEach((el) => (el.onclick = coursesModal));
     side.querySelectorAll("[data-tag]").forEach((el) => (el.onclick = () => setMuted(el.dataset.tag, !mutedTags.has(el.dataset.tag))));
     side.querySelectorAll("[data-set]").forEach((el) => (el.onchange = () => { settings[el.dataset.set] = el.checked; saveSettings(); update(); }));
+    const dl = side.querySelector("[data-aidl]");
+    if (dl) dl.onclick = () => aiDownload();
     const help = side.querySelector("[data-help]");
     if (help) help.onclick = showHelp;
   }
@@ -1326,6 +1612,116 @@
   const listObserver = new MutationObserver(() => applyMutes());
   const watchList = () => { const tb = document.querySelector("#messagelist tbody"); if (tb) listObserver.observe(tb, { childList: true }); applyMutes(); };
 
+  // ---------- on-device AI in the open mail: TL;DR and reply drafts ----------
+  const AI_CSS = `#bs-ai{font:14px/1.5 "Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0 0 16px;padding:10px 14px;border-radius:10px;
+      background:#f6f6fb;border:1px solid #e8e8f0;color:#27272a}
+    html.dark-mode #bs-ai{background:#1f1f24;border-color:#2e2e35;color:#e4e4e7}
+    #bs-ai .k{font-weight:600;color:#4f46e5;margin-right:8px;font-size:12px;letter-spacing:.04em}html.dark-mode #bs-ai .k{color:#a5b4fc}
+    #bs-ai .mut{color:#71717a}html.dark-mode #bs-ai .mut{color:#a1a1aa}
+    #bs-ai .a{display:flex;gap:16px;flex-wrap:wrap;margin-top:4px;font-size:12.5px}
+    #bs-ai a{color:#4f46e5;cursor:pointer;text-decoration:none}html.dark-mode #bs-ai a{color:#a5b4fc}#bs-ai a:hover{text-decoration:underline}
+    #bs-ai .chips{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 8px}
+    #bs-ai .chips button,#bs-ai .b{border:1px solid #e4e4e7;background:#fff;color:#3f3f46;border-radius:6px;padding:3px 10px;font:500 12.5px inherit;cursor:pointer}
+    html.dark-mode #bs-ai .chips button,html.dark-mode #bs-ai .b{background:#27272a;border-color:#3f3f46;color:#e4e4e7}
+    #bs-ai .chips button:hover,#bs-ai .b:hover{border-color:#a1a1aa}
+    #bs-ai .b.p{background:#4f46e5;border-color:#4f46e5;color:#fff}html.dark-mode #bs-ai .b.p{background:#a5b4fc;border-color:#a5b4fc;color:#18181b}
+    #bs-ai input,#bs-ai textarea{width:100%;box-sizing:border-box;font:13.5px/1.5 inherit;padding:7px 10px;border:1px solid #e4e4e7;border-radius:7px;background:#fff;color:inherit}
+    html.dark-mode #bs-ai input,html.dark-mode #bs-ai textarea{background:#18181b;border-color:#3f3f46}
+    #bs-ai textarea{min-height:130px;margin-top:8px;resize:vertical}
+    #bs-ai .row{display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap}`;
+  let aiMailCtrl = null, aiMailSeq = 0;
+  // replying makes sense to a person, not to a mailing list or a no-reply robot
+  const canReply = (from, email, m) => !(m && (m.tag || m.sent)) && !/no-?reply|do-?not-?reply|donotreply|moodle|notification|mailer-daemon/i.test(from + " " + email);
+  async function aiDecorate(win, doc) {
+    if (aiMailCtrl) { aiMailCtrl.abort(); aiMailCtrl = null; }
+    const seq = ++aiMailSeq;
+    const env = win && win.rcmail && win.rcmail.env, box = doc && doc.querySelector("#messagebody");
+    if (!env || !box || !env.uid || doc.querySelector("#bs-ai") || !aiWanted()) return;
+    if (!ai.state) await aiCheck();
+    if (ai.state === "none" || seq !== aiMailSeq) return;
+    const key = (env.mailbox || "INBOX") + ":" + env.uid, m = byKey.get(key);
+    let body = "";
+    try { body = m ? await bodyOf(m) : ""; } catch {}
+    if (!body) body = mailText(box.innerText);
+    if (seq !== aiMailSeq || doc.querySelector("#bs-ai") || !doc.defaultView) return; // another mail opened meanwhile
+    const subj = m ? m.subj : (doc.querySelector("h2.subject") || {}).textContent?.replace(/^\s*Subject:\s*/i, "").trim() || "";
+    const fromEl = doc.querySelector("#message-header .from a, .header .from a, #message-header .from");
+    const from = m ? m.from : (fromEl ? fromEl.textContent.trim() : ""), email = m ? m.email : (fromEl && fromEl.getAttribute("title")) || "";
+    const long = body.length >= 700 && !(m && m.sent), reply = canReply(from, email, m) && body.length > 40;
+    if (!long && !reply) return;
+    if (!doc.getElementById("bs-ai-css")) { const st = doc.createElement("style"); st.id = "bs-ai-css"; st.textContent = AI_CSS; doc.head.appendChild(st); }
+    const bar = doc.createElement("div");
+    bar.id = "bs-ai";
+    box.parentElement.insertBefore(bar, box);
+    const ctrl = (aiMailCtrl = new AbortController());
+    win.addEventListener("pagehide", () => ctrl.abort(), { once: true });
+    const actions = () => (reply ? `<div class="a"><a data-reply>Draft a reply</a></div>` : "");
+    const render = (line, more = "") => {
+      bar.innerHTML = (line ? `<div><span class="k">TL;DR</span>${line}</div>` : "") + (more || actions());
+      const r = bar.querySelector("[data-reply]"); if (r) r.onclick = () => replyBox();
+      const dl = bar.querySelector("[data-dl]"); if (dl) dl.onclick = async () => { dl.textContent = "Downloading…"; await aiDownload(); bar.remove(); aiDecorate(win, doc); };
+    };
+    if (ai.state !== "available") {
+      if (!long) return bar.remove();
+      return render("", `<div class="mut">A one-line TL;DR can sit here, written on your laptop by Chrome's built-in AI. ${ai.state === "downloading"
+        ? "The model is still downloading…" : "<a data-dl>Download the model</a> (one time, a few GB)."}</div>`);
+    }
+    if (long && tldrCache[key]) render(esc(tldrCache[key]));
+    else if (long) {
+      render('<span class="mut">reading…</span>', " ");
+      try {
+        const t = await tldr(body, subj, from, { signal: ctrl.signal, onText: (s) => { if (!ctrl.signal.aborted) render(esc(cleanLine(s)) + ' <span class="mut">…</span>', " "); } });
+        if (t) saveTldr(key, t);
+        if (!ctrl.signal.aborted) render(esc(t));
+      } catch (e) {
+        if (e.name === "AbortError") return;
+        console.warn("[webmail+] TL;DR failed", e);
+        render('<span class="mut">Couldn\'t write a TL;DR for this one.</span>');
+      }
+    } else render("");
+
+    function replyBox() {
+      bar.innerHTML = `<div><span class="k">REPLY</span><span class="mut">Pick what to say, or type it. The draft is written on your laptop and you edit it before sending.</span></div>
+        <div class="chips">${Object.entries({ thanks: "Thanks, got it", attend: "I'll be there / will do", extension: "Ask for an extension", doubt: "Ask a doubt", decline: "Can't make it" })
+          .map(([k, l]) => `<button data-i="${k}">${l}</button>`).join("")}</div>
+        <div class="row" style="flex-wrap:nowrap"><input data-own placeholder="Or say it in a few words, e.g. ask if the lab can be done on Friday instead"><button class="b p" data-go>Write</button></div>
+        <textarea data-out hidden></textarea>
+        <div class="row" data-done hidden><button class="b p" data-use>Use in reply</button><button class="b" data-copy>Copy</button><a data-close style="margin-left:auto">Close</a></div>
+        <div class="a"><a data-close>Close</a></div>`;
+      const out = bar.querySelector("[data-out]"), own = bar.querySelector("[data-own]"), done = bar.querySelector("[data-done]");
+      bar.querySelectorAll("[data-close]").forEach((c) => (c.onclick = () => { ctrl.abort(); bar.remove(); aiDecorate(win, doc); }));
+      let job = null;
+      const write = async (intent) => {
+        if (job) job.abort();
+        const j = (job = new AbortController());
+        ctrl.signal.addEventListener("abort", () => j.abort(), { once: true });
+        out.hidden = false; done.hidden = true; out.value = "Writing… (this takes a little while on-device)";
+        try {
+          const text = await draftReply(body, subj, from, intent, { signal: j.signal, onText: (s) => { out.value = s; } });
+          out.value = text.replace(/\n{3,}/g, "\n\n").trim();
+          done.hidden = false;
+        } catch (e) { if (e.name !== "AbortError") { out.value = "Couldn't write a draft this time."; console.warn("[webmail+] reply draft failed", e); } }
+      };
+      bar.querySelectorAll("[data-i]").forEach((b) => (b.onclick = () => write(REPLY_INTENTS[b.dataset.i])));
+      bar.querySelector("[data-go]").onclick = () => { if (own.value.trim()) write(own.value.trim()); else own.focus(); };
+      own.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter" && own.value.trim()) { e.preventDefault(); write(own.value.trim()); } };
+      out.onkeydown = (e) => e.stopPropagation();
+      bar.querySelector("[data-copy]").onclick = async (e) => { try { await win.navigator.clipboard.writeText(out.value); e.target.textContent = "Copied"; } catch { out.select(); } };
+      bar.querySelector("[data-use]").onclick = () => {
+        try { localStorage.setItem("bs-ai-draft", JSON.stringify({ text: out.value.trim(), at: Date.now() })); } catch {}
+        (win.rcmail || rcmail).command("reply");
+      };
+    }
+  }
+  function watchPreview() {
+    const frame = document.querySelector("#messagecontframe");
+    if (frame && !frame.__bsAi) {
+      frame.__bsAi = true;
+      frame.addEventListener("load", () => { try { aiDecorate(frame.contentWindow, frame.contentDocument); } catch (e) { console.warn("[webmail+] AI bar", e); } });
+    }
+    if (rcmail.env.action === "show") aiDecorate(window, document); // a mail opened on its own page
+  }
+
   // ---------- help + keyboard ----------
   let help;
   function showHelp() {
@@ -1339,7 +1735,10 @@
         <b>Search tips</b><p>Words match subject and sender, ignoring spaces and dashes (EE229 = EE 229).<br>
         <code>from:mulleti</code> <code>subject:quiz</code> <code>course:EE229</code> <code>is:unread</code> <code>is:flagged</code> <code>has:attachment</code><br>
         <code>newer:7d</code> <code>older:1m</code> <code>after:2026-09-01</code> <code>before:2026-10-01</code> <code>in:inbox</code><br>
-        Press <kbd>Enter</kbd> to also search inside mail bodies; <kbd>Shift</kbd>+<kbd>Enter</kbd> for the webmail's own search.</p>
+        Press <kbd>Enter</kbd> to also search inside mail bodies; <kbd>Shift</kbd>+<kbd>Enter</kbd> for the webmail's own search.<br>
+        Or just describe it: <code>the mail about changing the DS 203 project groups</code>. With on-device AI, <kbd>Enter</kbd> picks the best match.</p>
+        <b>On-device AI</b><p>Where Chrome has its built-in model: a one-line TL;DR on long mails, reply drafts, plain-English search and "Find date" for course mails
+        the calendar couldn't read. It runs on your laptop; no mail is sent anywhere. Switch it off in the sidebar.</p>
         <p style="color:var(--bs-mut);font-size:12.5px">Your mail list stays in this browser. Calendar dates are read from mail text, so always check the mail itself. Edit your courses from <b>My courses → Edit</b>.</p>
         <div style="text-align:right"><button class="bs-btn" data-close>Close</button></div></div>`;
       document.body.appendChild(help);
@@ -1385,9 +1784,10 @@
       if (!q) return closePanel();
       if (open && sel >= 0 && view.q === q) return pick(sel);
       if (!(view && view.mode === "list" && view.q)) openView({ q, cat: isSentBox(rcmail.env.mailbox) ? "sent" : "all" }); else { view.q = q; renderPanel(); }
+      refreshIndex();
+      if (naturalQuery(q)) { aiSearch(q); return; }
       bodies = { q, rows: null };
       renderPanel();
-      refreshIndex();
       searchBodies(q).then((rows) => { if (bodies.q === q) { bodies.rows = rows; renderPanel(); } });
       return;
     }
@@ -1442,6 +1842,13 @@
   }, true);
   watchList();
   renderSide();
+  watchPreview();
+  aiCheck().then((st) => {
+    if (st === "none") return;
+    renderSide();
+    // load the model in the background once the page has settled, so the first TL;DR doesn't wait for it
+    if (st === "available" && aiWanted()) setTimeout(() => baseLM().catch(() => {}), 5000);
+  });
   setTimeout(() => refreshIndex(), 2500);
   setInterval(() => refreshIndex(), 10 * 60 * 1000);
   console.log("[webmail+] ready,", flat.length, "mails indexed");
