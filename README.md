@@ -33,7 +33,8 @@ in one long list. Webmail+ fixes that from inside the page you already use. No n
   and talks.
 - **Files finder**: every mail with an attachment, grouped by course, with direct downloads.
 - **Image attachments inside the mail.** Photos attached to a mail show as a grid under it; click one
-  to see it full size, with arrow keys to flip through. No more opening each in a new window.
+  to see it full size, with arrow keys to flip through. No more opening each in a new window. Blank
+  boxes that some mail apps leave between photos are hidden.
 - **Mute mailing lists** like `[S.Events]` so they stop cluttering the Inbox (nothing is deleted).
 - **Plain-English search.** Type what you remember, like `the mail about changing the DS 203 project groups`.
   Mails are ranked by how many of your words (or close ones: groups/teams, changed/revised) they share; press

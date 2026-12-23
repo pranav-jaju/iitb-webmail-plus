@@ -1751,44 +1751,61 @@
     });
     return out;
   }
+  // a mail app that puts photos between bits of text leaves empty text parts, which the webmail draws as blank white boxes
+  function hideEmptyParts(doc) {
+    const parts = [...doc.querySelectorAll("#messagebody .message-part, #messagebody .message-htmlpart")];
+    if (parts.length < 2) return;
+    parts.forEach((p) => {
+      if (p.innerText.replace(/[\s\u00a0\u200b]+/g, "") || p.querySelector("img, video, audio, iframe, object, embed, canvas, svg, input, button")) return;
+      p.style.display = "none";
+      const hr = p.previousElementSibling;
+      if (hr && hr.tagName === "HR") hr.style.display = "none";
+    });
+  }
   function inlineImages(win, doc) {
     const env = win && win.rcmail && win.rcmail.env, box = doc && doc.querySelector("#messagebody");
-    if (!env || !box || !env.uid || doc.querySelector("#bs-imgs")) return;
-    const imgs = imageAttachments(doc);
-    if (!imgs.length) return;
-    // the webmail sometimes shows an image under the mail itself already; don't show it twice
-    const shownParts = new Set([...doc.querySelectorAll(".image-attachment img, img[src*='_part=']")]
-      .filter((i) => !i.closest("#bs-imgs")).map((i) => { try { return new URL(i.src).searchParams.get("_part"); } catch { return null; } }));
-    const list = imgs.filter((x) => !shownParts.has(x.part));
+    if (!env || !box || !env.uid || doc.querySelector("#bs-imgs") || doc.__bsImgs) return;
+    doc.__bsImgs = true;
+    const list = imageAttachments(doc);
     if (!list.length) return;
-    const mbox = env.mailbox || "INBOX";
-    const src = (x, raw) => "./?" + new URLSearchParams(raw ? { _task: "mail", _action: "get", _mbox: mbox, _uid: env.uid, _part: x.part }
+    const partOf = (href) => { try { const u = new URL(href, doc.baseURI); return u.searchParams.get("_download") === "1" ? null : u.searchParams.get("_part"); } catch { return null; } };
+    // the webmail often shows photos under the mail already (with Show / Download); keep those, don't show them twice
+    const shownParts = new Set([...doc.querySelectorAll(".image-attachment img, #messagebody img[src*='_part=']")].map((i) => partOf(i.getAttribute("src"))));
+    const grid = list.map((x, i) => i).filter((i) => !shownParts.has(list[i].part));
+    const mbox = env.mailbox || "INBOX", raw = new Set();
+    const src = (x) => "./?" + new URLSearchParams(raw.has(x.part) ? { _task: "mail", _action: "get", _mbox: mbox, _uid: env.uid, _part: x.part }
       : { _task: "mail", _action: "get", _mbox: mbox, _uid: env.uid, _part: x.part, _embed: "1", _mimeclass: "image" });
     const dl = (x) => "./?" + new URLSearchParams({ _task: "mail", _action: "get", _mbox: mbox, _uid: env.uid, _part: x.part, _download: "1" });
     if (!doc.getElementById("bs-imgs-css")) { const st = doc.createElement("style"); st.id = "bs-imgs-css"; st.textContent = IMG_CSS; doc.head.appendChild(st); }
-    const big = localStorage.getItem("bs-imgs-big") === "1";
-    const g = doc.createElement("div");
-    g.id = "bs-imgs";
-    if (big) g.className = "big";
-    g.innerHTML = `<div class="h"><b>${list.length} image${list.length > 1 ? "s" : ""}</b><a data-size>${big ? "Show as grid" : "Show full size"}</a></div>
-      <div class="g">${list.map((x, i) => `<figure data-i="${i}"><img loading="lazy" decoding="async" alt="${esc(x.name)}" src="${esc(src(x))}"><figcaption>${esc(x.name)}</figcaption></figure>`).join("")}</div>`;
-    box.parentElement.insertBefore(g, box.nextSibling);
-    g.querySelectorAll("img").forEach((img, i) => {
-      img.addEventListener("error", () => {
-        if (!img.dataset.retry) { img.dataset.retry = "1"; img.src = src(list[i], true); return; }
-        const f = img.closest("figure"); f.classList.add("bad"); f.innerHTML = `<span>Couldn't preview ${esc(list[i].name)}</span>`;
+    if (grid.length) {
+      const big = localStorage.getItem("bs-imgs-big") === "1";
+      const g = doc.createElement("div");
+      g.id = "bs-imgs";
+      if (big) g.className = "big";
+      g.innerHTML = `<div class="h"><b>${grid.length} image${grid.length > 1 ? "s" : ""}</b><a data-size>${big ? "Show as grid" : "Show full size"}</a></div>
+        <div class="g">${grid.map((i) => `<figure data-i="${i}"><img loading="lazy" decoding="async" alt="${esc(list[i].name)}" src="${esc(src(list[i]))}"><figcaption>${esc(list[i].name)}</figcaption></figure>`).join("")}</div>`;
+      box.parentElement.insertBefore(g, box.nextSibling);
+      g.querySelectorAll("figure").forEach((f) => {
+        const x = list[+f.dataset.i], img = f.querySelector("img");
+        img.addEventListener("error", () => {
+          if (!raw.has(x.part)) { raw.add(x.part); img.src = src(x); return; }
+          f.classList.add("bad"); f.innerHTML = `<span>Couldn't preview ${esc(x.name)}</span>`;
+        });
       });
-    });
-    g.querySelector("[data-size]").onclick = (e) => {
-      const on = g.classList.toggle("big");
-      try { localStorage.setItem("bs-imgs-big", on ? "1" : "0"); } catch {}
-      e.target.textContent = on ? "Show as grid" : "Show full size";
-    };
-    g.querySelector(".g").onclick = (e) => { const f = e.target.closest("figure:not(.bad)"); if (f) open(+f.dataset.i); };
-    // clicking an image's name in the attachment list opens it here too, not in a new window
+      g.querySelector("[data-size]").onclick = (e) => {
+        const on = g.classList.toggle("big");
+        try { localStorage.setItem("bs-imgs-big", on ? "1" : "0"); } catch {}
+        e.target.textContent = on ? "Show as grid" : "Show full size";
+      };
+      g.querySelector(".g").onclick = (e) => { const f = e.target.closest("figure:not(.bad)"); if (f) open(+f.dataset.i); };
+    }
+    // clicking an image's name in the attachment list, or the webmail's own photo / "Show", opens it here, not in a new window
     doc.addEventListener("click", (e) => {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
-      const a = e.target.closest && e.target.closest("a"), i = list.findIndex((x) => x.a === a);
+      const a = e.target.closest && e.target.closest("a");
+      if (!a) return;
+      let i = list.findIndex((x) => x.a === a);
+      if (i < 0 && a.closest(".image-attachment")) { const p = partOf(a.getAttribute("href") || ""); i = p ? list.findIndex((x) => x.part === p) : -1; }
       if (i < 0) return;
       e.preventDefault(); e.stopPropagation(); open(i);
     }, true);
@@ -1799,12 +1816,13 @@
       lb.id = "bs-lb"; lb.tabIndex = -1;
       const many = list.length > 1;
       const draw = () => {
-        const x = list[i], th = g.querySelectorAll("img")[i];
-        lb.innerHTML = `<img alt="${esc(x.name)}" src="${esc(th && th.dataset.retry ? src(x, true) : src(x))}">
+        const x = list[i];
+        lb.innerHTML = `<img alt="${esc(x.name)}" src="${esc(src(x))}">
           <div class="t">${esc(x.name)}${many ? ` · ${i + 1} of ${list.length}` : ""}<a href="${esc(dl(x))}">Download</a></div>
           <button class="x" title="Close (Esc)">×</button>${many ? `<button class="p" title="Previous (←)">‹</button><button class="n" title="Next (→)">›</button>` : ""}`;
       };
-      const step = (d) => { i = (i + d + list.length) % list.length; draw(); };
+      const fix = () => { const im = lb.querySelector("img"), x = list[i]; im.onerror = () => { if (!raw.has(x.part)) { raw.add(x.part); im.src = src(x); } }; };
+      const step = (d) => { i = (i + d + list.length) % list.length; draw(); fix(); };
       const close = () => { lb.remove(); doc.removeEventListener("keydown", key, true); };
       const key = (e) => {
         if (e.key === "Escape") close();
@@ -1819,13 +1837,14 @@
         else if (e.target.closest(".x") || e.target === lb) close();
       };
       doc.addEventListener("keydown", key, true);
-      draw();
+      draw(); fix();
       doc.body.appendChild(lb);
       lb.focus();
     }
   }
 
   function decorateMail(win, doc) {
+    try { hideEmptyParts(doc); } catch (e) { console.warn("[webmail+] empty parts", e); }
     try { inlineImages(win, doc); } catch (e) { console.warn("[webmail+] inline images", e); }
     try { aiDecorate(win, doc); } catch (e) { console.warn("[webmail+] AI bar", e); }
   }
