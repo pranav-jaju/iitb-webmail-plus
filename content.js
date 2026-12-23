@@ -1772,10 +1772,12 @@
     // the webmail often shows photos under the mail already (with Show / Download); keep those, don't show them twice
     const shownParts = new Set([...doc.querySelectorAll(".image-attachment img, #messagebody img[src*='_part=']")].map((i) => partOf(i.getAttribute("src"))));
     const grid = list.map((x, i) => i).filter((i) => !shownParts.has(list[i].part));
-    const mbox = env.mailbox || "INBOX", raw = new Set();
-    const src = (x) => "./?" + new URLSearchParams(raw.has(x.part) ? { _task: "mail", _action: "get", _mbox: mbox, _uid: env.uid, _part: x.part }
-      : { _task: "mail", _action: "get", _mbox: mbox, _uid: env.uid, _part: x.part, _embed: "1", _mimeclass: "image" });
-    const dl = (x) => "./?" + new URLSearchParams({ _task: "mail", _action: "get", _mbox: mbox, _uid: env.uid, _part: x.part, _download: "1" });
+    const raw = new Set();
+    // start from the webmail's own link for the file (it carries the session token) and switch it to show the image itself
+    const link = (x, set) => { const u = new URL(x.url); ["_frame", "_download", "_embed", "_mimeclass", "_thumb"].forEach((k) => u.searchParams.delete(k));
+      Object.entries(set).forEach(([k, v]) => u.searchParams.set(k, v)); return u.href; };
+    const src = (x) => link(x, raw.has(x.part) ? {} : { _embed: "1", _mimeclass: "image" });
+    const dl = (x) => link(x, { _download: "1" });
     if (!doc.getElementById("bs-imgs-css")) { const st = doc.createElement("style"); st.id = "bs-imgs-css"; st.textContent = IMG_CSS; doc.head.appendChild(st); }
     if (grid.length) {
       const big = localStorage.getItem("bs-imgs-big") === "1";
