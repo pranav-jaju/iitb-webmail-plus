@@ -1713,13 +1713,129 @@
       };
     }
   }
+  // ---------- image attachments shown inside the open mail ----------
+  const IMG_EXT = /\.(jpe?g|png|gif|webp|bmp|avif|heic|heif)$/i;
+  const IMG_CSS = `#bs-imgs{margin:18px 0 8px;font:13px/1.4 "Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#52525b}
+    html.dark-mode #bs-imgs{color:#a1a1aa}
+    #bs-imgs .h{display:flex;gap:12px;align-items:baseline;margin:0 0 8px}#bs-imgs .h b{font-weight:600;color:#27272a}html.dark-mode #bs-imgs .h b{color:#e4e4e7}
+    #bs-imgs .h a{color:#4f46e5;cursor:pointer;text-decoration:none;font-size:12.5px}html.dark-mode #bs-imgs .h a{color:#a5b4fc}#bs-imgs .h a:hover{text-decoration:underline}
+    #bs-imgs .g{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:8px}
+    #bs-imgs.big .g{grid-template-columns:1fr}
+    #bs-imgs figure{margin:0;border-radius:8px;overflow:hidden;background:#f4f4f5;border:1px solid #e4e4e7;cursor:zoom-in;position:relative}
+    html.dark-mode #bs-imgs figure{background:#1f1f24;border-color:#2e2e35}
+    #bs-imgs img{display:block;width:100%;height:170px;object-fit:cover}
+    #bs-imgs.big img{height:auto;max-height:none;object-fit:contain}
+    #bs-imgs figcaption{position:absolute;left:0;right:0;bottom:0;padding:14px 8px 5px;font-size:11.5px;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+      background:linear-gradient(transparent,rgba(0,0,0,.55));opacity:0;transition:opacity .15s}
+    #bs-imgs figure:hover figcaption{opacity:1}
+    #bs-imgs figure.bad{cursor:default;display:flex;align-items:center;justify-content:center;height:170px}#bs-imgs.big figure.bad{height:80px}
+    #bs-lb{position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.88);display:flex;align-items:center;justify-content:center;font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+    #bs-lb img{max-width:92vw;max-height:86vh;object-fit:contain;box-shadow:0 10px 40px rgba(0,0,0,.5)}
+    #bs-lb .t{position:absolute;left:0;right:0;bottom:14px;text-align:center;color:#d4d4d8}
+    #bs-lb .t a{color:#a5b4fc;margin-left:14px;text-decoration:none}
+    #bs-lb button{position:absolute;background:rgba(255,255,255,.12);color:#fff;border:0;border-radius:50%;width:42px;height:42px;font-size:22px;cursor:pointer}
+    #bs-lb button:hover{background:rgba(255,255,255,.25)}
+    #bs-lb .x{top:14px;right:14px}#bs-lb .p{left:14px;top:50%;transform:translateY(-50%)}#bs-lb .n{right:14px;top:50%;transform:translateY(-50%)}`;
+  // image attachments listed above the mail: [{ part, name, href }]
+  function imageAttachments(doc) {
+    const out = [], seen = new Set();
+    doc.querySelectorAll("#attachment-list li, .attachmentslist li").forEach((li) => {
+      const a = li.querySelector("a[href*='_part=']");
+      if (!a) return;
+      let url; try { url = new URL(a.getAttribute("href"), doc.baseURI); } catch { return; }
+      const part = url.searchParams.get("_part");
+      const name = (li.querySelector(".attachment-name") || a).textContent.replace(/\s*\(~?[\d.,]+\s*[KMG]?B\)\s*$/i, "").trim();
+      if (!part || seen.has(part) || !(IMG_EXT.test(name) || /(^|\s)image(\s|$)/.test(li.className))) return;
+      seen.add(part);
+      out.push({ part, name, a, url });
+    });
+    return out;
+  }
+  function inlineImages(win, doc) {
+    const env = win && win.rcmail && win.rcmail.env, box = doc && doc.querySelector("#messagebody");
+    if (!env || !box || !env.uid || doc.querySelector("#bs-imgs")) return;
+    const imgs = imageAttachments(doc);
+    if (!imgs.length) return;
+    // the webmail sometimes shows an image under the mail itself already; don't show it twice
+    const shownParts = new Set([...doc.querySelectorAll(".image-attachment img, img[src*='_part=']")]
+      .filter((i) => !i.closest("#bs-imgs")).map((i) => { try { return new URL(i.src).searchParams.get("_part"); } catch { return null; } }));
+    const list = imgs.filter((x) => !shownParts.has(x.part));
+    if (!list.length) return;
+    const mbox = env.mailbox || "INBOX";
+    const src = (x, raw) => "./?" + new URLSearchParams(raw ? { _task: "mail", _action: "get", _mbox: mbox, _uid: env.uid, _part: x.part }
+      : { _task: "mail", _action: "get", _mbox: mbox, _uid: env.uid, _part: x.part, _embed: "1", _mimeclass: "image" });
+    const dl = (x) => "./?" + new URLSearchParams({ _task: "mail", _action: "get", _mbox: mbox, _uid: env.uid, _part: x.part, _download: "1" });
+    if (!doc.getElementById("bs-imgs-css")) { const st = doc.createElement("style"); st.id = "bs-imgs-css"; st.textContent = IMG_CSS; doc.head.appendChild(st); }
+    const big = localStorage.getItem("bs-imgs-big") === "1";
+    const g = doc.createElement("div");
+    g.id = "bs-imgs";
+    if (big) g.className = "big";
+    g.innerHTML = `<div class="h"><b>${list.length} image${list.length > 1 ? "s" : ""}</b><a data-size>${big ? "Show as grid" : "Show full size"}</a></div>
+      <div class="g">${list.map((x, i) => `<figure data-i="${i}"><img loading="lazy" decoding="async" alt="${esc(x.name)}" src="${esc(src(x))}"><figcaption>${esc(x.name)}</figcaption></figure>`).join("")}</div>`;
+    box.parentElement.insertBefore(g, box.nextSibling);
+    g.querySelectorAll("img").forEach((img, i) => {
+      img.addEventListener("error", () => {
+        if (!img.dataset.retry) { img.dataset.retry = "1"; img.src = src(list[i], true); return; }
+        const f = img.closest("figure"); f.classList.add("bad"); f.innerHTML = `<span>Couldn't preview ${esc(list[i].name)}</span>`;
+      });
+    });
+    g.querySelector("[data-size]").onclick = (e) => {
+      const on = g.classList.toggle("big");
+      try { localStorage.setItem("bs-imgs-big", on ? "1" : "0"); } catch {}
+      e.target.textContent = on ? "Show as grid" : "Show full size";
+    };
+    g.querySelector(".g").onclick = (e) => { const f = e.target.closest("figure:not(.bad)"); if (f) open(+f.dataset.i); };
+    // clicking an image's name in the attachment list opens it here too, not in a new window
+    doc.addEventListener("click", (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+      const a = e.target.closest && e.target.closest("a"), i = list.findIndex((x) => x.a === a);
+      if (i < 0) return;
+      e.preventDefault(); e.stopPropagation(); open(i);
+    }, true);
+
+    function open(i) {
+      doc.getElementById("bs-lb")?.remove();
+      const lb = doc.createElement("div");
+      lb.id = "bs-lb"; lb.tabIndex = -1;
+      const many = list.length > 1;
+      const draw = () => {
+        const x = list[i], th = g.querySelectorAll("img")[i];
+        lb.innerHTML = `<img alt="${esc(x.name)}" src="${esc(th && th.dataset.retry ? src(x, true) : src(x))}">
+          <div class="t">${esc(x.name)}${many ? ` · ${i + 1} of ${list.length}` : ""}<a href="${esc(dl(x))}">Download</a></div>
+          <button class="x" title="Close (Esc)">×</button>${many ? `<button class="p" title="Previous (←)">‹</button><button class="n" title="Next (→)">›</button>` : ""}`;
+      };
+      const step = (d) => { i = (i + d + list.length) % list.length; draw(); };
+      const close = () => { lb.remove(); doc.removeEventListener("keydown", key, true); };
+      const key = (e) => {
+        if (e.key === "Escape") close();
+        else if (e.key === "ArrowLeft" && many) step(-1);
+        else if (e.key === "ArrowRight" && many) step(1);
+        else return;
+        e.preventDefault(); e.stopPropagation();
+      };
+      lb.onclick = (e) => {
+        if (e.target.closest(".p")) step(-1);
+        else if (e.target.closest(".n")) step(1);
+        else if (e.target.closest(".x") || e.target === lb) close();
+      };
+      doc.addEventListener("keydown", key, true);
+      draw();
+      doc.body.appendChild(lb);
+      lb.focus();
+    }
+  }
+
+  function decorateMail(win, doc) {
+    try { inlineImages(win, doc); } catch (e) { console.warn("[webmail+] inline images", e); }
+    try { aiDecorate(win, doc); } catch (e) { console.warn("[webmail+] AI bar", e); }
+  }
   function watchPreview() {
     const frame = document.querySelector("#messagecontframe");
     if (frame && !frame.__bsAi) {
       frame.__bsAi = true;
-      frame.addEventListener("load", () => { try { aiDecorate(frame.contentWindow, frame.contentDocument); } catch (e) { console.warn("[webmail+] AI bar", e); } });
+      frame.addEventListener("load", () => { try { decorateMail(frame.contentWindow, frame.contentDocument); } catch (e) { console.warn("[webmail+] mail view", e); } });
     }
-    if (rcmail.env.action === "show") aiDecorate(window, document); // a mail opened on its own page
+    if (rcmail.env.action === "show") decorateMail(window, document); // a mail opened on its own page
   }
 
   // ---------- help + keyboard ----------
