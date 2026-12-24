@@ -153,7 +153,21 @@
   let mutedTags = new Set(ls.get("bs-muted", []));
   const muted = () => mutedTags;
   function setMuted(tag, on) { if (on) mutedTags.add(tag); else mutedTags.delete(tag); ls.set("bs-muted", [...mutedTags]); applyMutes(); update(); }
-  const myCourseSet = () => (settings.myCourses ? new Set(settings.myCourses) : null);
+  // your courses: the ones you picked, else the ones Moodle (or a course forum) mails you about, since it only mails enrolled students.
+  // A code in a notice ("CH 111 UG TA Application form") doesn't make a course yours.
+  const ENROL_RE = /moodle|bodhi|forum-noreply|piazza/i;
+  function autoCourses() {
+    const enrolled = [...detectedCourses].filter(([, c]) => c.enrol);
+    return new Set((enrolled.length ? enrolled : [...detectedCourses].filter(([, c]) => c.n >= 2 && c.last > Date.now() - 150 * DAY)).map(([k]) => k));
+  }
+  // Only your corrections are kept (courses you unticked or added), so next semester's courses still show up on their own.
+  // A list picked in an older version (settings.myCourses) is turned into corrections in rebuildFlat.
+  function myCourseSet() {
+    if (settings.myCourses) return new Set(settings.myCourses);
+    const set = autoCourses(), off = new Set(settings.courseOff || []);
+    (settings.courseAdd || []).forEach((c) => set.add(c));
+    return new Set([...set].filter((c) => !off.has(c)));
+  }
   const courseCode = (s) => { const m = String(s).toUpperCase().match(/([A-Z]{2,3})\s*-?\s*(\d{3}[A-Z]?)/); return m ? m[1] + " " + m[2] : ""; };
 
   // muted tones so courses are told apart without the page getting loud
@@ -186,7 +200,46 @@
   let eventsDirty = true;
   let flat = [];
   let byKey = new Map();
-  let detectedCourses = new Map(); // course -> {n, u, last} before your own course list is applied
+  let detectedCourses = new Map(); // course -> {n, u, last, enrol, sems, any} before your own course list is applied
+
+  // ---------- semesters ----------
+  // Moodle names an offering "EE 229-2026-1-ALL": academic year 2026-27, semester 1 (Autumn). 2 is Spring of the next
+  // calendar year, 3 the summer term. A course with no such code goes in the semester its mails were sent in.
+  const OFFER_RE = /\b[A-Z]{2,3}\s?\d{3}[A-Z]?-(\d{4})-([123])\b/;
+  const offeringOf = (subj) => { const m = subj.match(OFFER_RE); return m ? m[1] + "-" + m[2] : ""; };
+  const semParts = (k) => k.split("-").map(Number);
+  const semStart = (k) => { const [y, n] = semParts(k); return new Date(n === 1 ? y : y + 1, [6, 0, 4][n - 1], 1).getTime(); };
+  // a semester is over when the next regular one begins: Spring's endsems, marks and grades run well into May
+  const semEnd = (k) => { const [y, n] = semParts(k); return semStart(n === 1 ? y + "-2" : y + 1 + "-1"); };
+  const semName = (k) => { const [y, n] = semParts(k); return ["Autumn", "Spring", "Summer"][n - 1] + " " + (n === 1 ? y : y + 1); };
+  const semOfDate = (ts) => { const d = new Date(ts), y = d.getFullYear(), mo = d.getMonth(); return mo >= 6 ? y + "-1" : mo >= 4 ? y - 1 + "-3" : y - 1 + "-2"; };
+  function autoSemOf(course) {
+    const c = detectedCourses.get(course), best = (o) => Object.entries(o || {}).sort((a, b) => b[1] - a[1])[0]?.[0];
+    return (c && (best(c.sems) || best(c.any))) || semOfDate(Date.now());
+  }
+  const semOf = (course) => (settings.courseSem || {})[course] || autoSemOf(course);
+  // The current semester is the newest one you have courses in that has begun, so Sem 3 stays current over the winter
+  // break until Sem 4's first course mail arrives. Earlier ones are past.
+  let semInfo = { list: [], current: "", of: new Map() };
+  function semesters() {
+    const of = new Map(), keys = new Set();
+    for (const c of myCourseSet()) { const k = semOf(c); of.set(c, k); keys.add(k); }
+    const sorted = [...keys].sort((a, b) => semStart(a) - semStart(b));
+    const begun = sorted.filter((k) => semStart(k) <= Date.now());
+    const list = sorted.map((k, i) => ({ key: k, label: "Sem " + (i + 1) + " · " + semName(k), courses: [...of].filter(([, v]) => v === k).map(([c]) => c).sort() }));
+    return { list, current: begun[begun.length - 1] || sorted[sorted.length - 1] || "", of };
+  }
+  const isPastCourse = (c) => !!semInfo.current && semStart(semInfo.of.get(c) || semOf(c)) < semStart(semInfo.current);
+  // A past course's mail stays out of the way, except what still matters once the semester is over: a call for TAs or tutors,
+  // or anything from your own offering (grades, re-exams, a late correction). Next year's run of the course is for juniors.
+  const TA_CALL_RE = /\b(TAs?|TA-?ship|teaching assistants?|tutors?)\b[^\n]{0,40}\b(appl\w*|recruit\w*|selection|call|interest|form|positions?|openings?|needed|required)\b|\b(appl\w*|recruit\w*|call|selection) (?:for|of) (?:UG |PG )?(TAs?|teaching assistants?|tutors?)\b/i;
+  const RESULT_RE = /\b(grades?|graded|results?|re-?exams?|supplementary|make-?up (?:exam|quiz|test)|re-?evaluation)\b/i;
+  function stillReaches(m, k) {
+    if (m.ts < semEnd(k)) return false;
+    const off = offeringOf(m.subj);
+    return TA_CALL_RE.test(m.subj) || off === k || (!off && RESULT_RE.test(m.subj));
+  }
+  const isMuted = (m) => mutedTags.has(m.tag) && !m.reach; // a TA call for your course gets through a muted list
   function makeMail(mbox, uid, [subj, from, ts, seen, att, email, flagged], mine) {
     let course = courseOf(subj, from);
     const sent = isSentBox(mbox);
@@ -201,15 +254,36 @@
   function rebuildFlat() {
     flat = [];
     detectedCourses = new Map();
+    // first pass: every course code, whether Moodle wrote to you about it, and in which semester
+    for (const [mbox, f] of Object.entries(index.folders)) {
+      if (isSentBox(mbox)) continue;
+      for (const [subj, from, ts, seen, , email] of Object.values(f.rows)) {
+        const course = courseOf(subj, from);
+        if (!course) continue;
+        const c = detectedCourses.get(course) || { n: 0, u: 0, last: 0, enrol: 0, sems: {}, any: {} };
+        c.n++; if (!seen) c.u++; c.last = Math.max(c.last, ts);
+        const d = ts ? semOfDate(ts) : "", off = offeringOf(subj); // ts 0: the list date couldn't be read
+        if (d) c.any[d] = (c.any[d] || 0) + 1;
+        if (ENROL_RE.test(from + " " + email)) { c.enrol++; if (off || d) c.sems[off || d] = (c.sems[off || d] || 0) + (off ? 10 : 1); } // a code beats a date
+        detectedCourses.set(course, c);
+      }
+    }
+    // A list picked in an older version meant "this semester's courses". Keep those picks as corrections: an unticked course
+    // of that same semester was a wrong guess, while earlier semesters' courses come back from Moodle as past courses.
+    if (settings.myCourses) {
+      const auto = autoCourses(), picked = new Set(settings.myCourses);
+      const sems = settings.myCourses.filter((c) => auto.has(c)).map(autoSemOf), newest = sems.sort((a, b) => semStart(b) - semStart(a))[0];
+      settings.courseAdd = settings.myCourses.filter((c) => !auto.has(c));
+      settings.courseOff = newest ? [...auto].filter((c) => !picked.has(c) && autoSemOf(c) === newest) : [];
+      settings.myCourses = null;
+      saveSettings();
+    }
     const mine = myCourseSet();
+    semInfo = semesters();
     for (const [mbox, f] of Object.entries(index.folders)) {
       for (const [uid, row] of Object.entries(f.rows)) {
         const m = makeMail(mbox, uid, row, mine);
-        if (m.detected) {
-          const c = detectedCourses.get(m.detected) || { n: 0, u: 0, last: 0 };
-          c.n++; if (!m.seen) c.u++; c.last = Math.max(c.last, m.ts);
-          detectedCourses.set(m.detected, c);
-        }
+        if (m.course && isPastCourse(m.course)) { m.reach = stillReaches(m, semInfo.of.get(m.course)); m.past = !m.reach; }
         flat.push(m);
       }
     }
@@ -617,11 +691,11 @@
   function events() {
     const mine = myCourseSet(), c = settings.cal;
     return allEvents().filter((e) => !hiddenEvents.has(e.id) && (e.manual || (c[e.type]
-      && !(e.m && mutedTags.has(e.m.tag))
+      && !(e.m && (isMuted(e.m) || e.m.past))
       && !(c.myOnly && mine && e.m && e.m.detected && !mine.has(e.m.detected)))));
   }
   // course mails about a quiz or deadline where no date could be read, newest first, minus the ones you dismissed
-  const checks = () => { allEvents(); return checkCache.filter((c) => !hiddenEvents.has(c.id)); };
+  const checks = () => { allEvents(); return checkCache.filter((c) => !hiddenEvents.has(c.id) && !c.m.past); };
   const upcoming = (days = 45) => { const now = Date.now(); return events().filter((e) => e.ts > now - 6 * 3600 * 1000 && e.ts < now + days * DAY); };
   function hideEvent(id) { hiddenEvents.add(id); ls.set("bs-hidden-events", [...hiddenEvents]); eventsDirty = true; update(); }
   function addManual(ev) { manualEvents.push(ev); ls.set("bs-manual-events", manualEvents); eventsDirty = true; update(); }
@@ -634,7 +708,7 @@
     try {
       const now = Date.now();
       // your course mails first (they hold the quiz and deadline dates), going back 60 days; then other recent mail
-      const fresh = (m) => !m.sent && !(m.mbox + ":" + m.uid in deadlineCache) && !mutedTags.has(m.tag);
+      const fresh = (m) => !m.sent && !m.past && !(m.mbox + ":" + m.uid in deadlineCache) && !isMuted(m);
       const courseMail = (m) => m.course || (/moodle/i.test(m.email + " " + m.from) && !m.detected);
       const todo = flat.filter((m) => m.ts > now - 60 * DAY && courseMail(m) && fresh(m)).slice(0, 200)
         .concat(flat.filter((m) => m.ts > now - 30 * DAY && !courseMail(m) && fresh(m)
@@ -825,6 +899,7 @@
   #bs-side .bs-i .c.u{color:var(--bs-acc);font-weight:600}
   #bs-side .bs-cdot{width:7px;height:7px;border-radius:50%;flex:none;margin:0 4.5px}
   #bs-side .bs-more{padding:4px 10px;font-size:12.5px;color:var(--bs-mut)}
+  #bs-side .bs-sem{padding:8px 10px 2px;font-size:12px;color:var(--bs-mut)}
   #bs-side .bs-ev{padding:6px 10px}
   #bs-side label{cursor:pointer;display:flex;gap:6px;align-items:center}
   /* calendar */
@@ -875,6 +950,11 @@
   #bs-modal .opt{display:flex;gap:8px;align-items:center;padding:7px 10px;border:1px solid var(--bs-line);border-radius:8px;cursor:pointer}
   #bs-modal .opt input{accent-color:var(--bs-acc)}
   #bs-modal .opt small{color:var(--bs-mut);margin-left:auto}
+  #bs-modal h4{margin:14px 0 6px;font:600 11.5px var(--bs-font);color:var(--bs-mut);text-transform:uppercase;letter-spacing:.05em}
+  #bs-modal [data-grid] .grid{grid-template-columns:repeat(auto-fill,minmax(210px,1fr))}
+  #bs-modal>div:has([data-grid]){width:min(680px,92vw)}
+  #bs-modal .opt b{white-space:nowrap}
+  #bs-modal .opt select{font-size:12px;padding:1px 4px;max-width:110px}
   #bs-modal input[type=text],#bs-modal input[type=date],#bs-modal input[type=time],#bs-modal select{font:14px var(--bs-font);padding:6px 10px;border:1px solid var(--bs-line);border-radius:7px;background:var(--bs-page);color:var(--bs-fg)}
   #bs-modal .row{display:flex;gap:8px;margin-top:10px;align-items:center;flex-wrap:wrap}
   #bs-modal .end{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
@@ -936,7 +1016,7 @@
     if (view.flagged) f.flagged = true;
     const hideMuted = settings.hideMuted && view.cat !== "notice" && !view.q && !view.comp && !view.flagged;
     let rows = flat.filter((m) => (view.cat === "all" ? view.q || !m.sent : m.cat === view.cat) && (!view.course || m.course === view.course) && (!view.who || personOf(m) === view.who) && (!view.comp || m.comp)
-      && !(hideMuted && mutedTags.has(m.tag)) && matches(m, f));
+      && !(hideMuted && isMuted(m)) && !(m.past && !view.q && !view.course && !view.flagged && view.mode !== "attachments") && matches(m, f));
     if (view.q && bodies.q === view.q && bodies.rows) {
       const have = new Set(rows.map((m) => m.mbox + ":" + m.uid));
       rows = rows.concat(bodies.rows.filter((m) => !have.has(m.mbox + ":" + m.uid) && (view.cat === "all" ? view.q || !m.sent : m.cat === view.cat)))
@@ -1011,7 +1091,7 @@
     const week = view.span === "week", now = Date.now(), since = now - (week ? 7 : 1) * DAY;
     const until = new Date(); until.setHours(23, 59, 59, 999); until.setDate(until.getDate() + (week ? 6 : 1));
     const due = events().filter((e) => e.ts > now - 6 * 3600 * 1000 && e.ts <= until);
-    const fresh = flat.filter((m) => m.ts >= since && !m.sent && !mutedTags.has(m.tag));
+    const fresh = flat.filter((m) => m.ts >= since && !m.sent && !m.past && !isMuted(m));
     // a mail opened from here stays listed (now read) instead of jumping out from under the cursor
     const keep = view.keep || (view.keep = new Set()), key = (m) => m.mbox + ":" + m.uid;
     const unread = (m) => !m.seen || keep.has(key(m));
@@ -1192,7 +1272,7 @@
   }
   function addEventModal(ts, preset = {}) {
     const d = new Date(ts), iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-    const courses = settings.myCourses || [...detectedCourses.keys()].sort();
+    const courses = [...myCourseSet()].filter((c) => !isPastCourse(c)).sort();
     showModal(`<h3>Add to calendar</h3><div class="sub">Your own entry; only you see it.</div>
       <input type="text" data-f="title" placeholder="e.g. EE 229 Assignment 2 due" value="${esc(preset.title || "")}" style="width:100%;box-sizing:border-box">
       <div class="row"><input type="date" data-f="date" value="${iso}"><input type="time" data-f="time">
@@ -1213,31 +1293,57 @@
     });
   }
   function coursesModal() {
-    const mine = myCourseSet();
+    const auto = autoCourses(), chosen = new Set(myCourseSet()), sem = new Map([...detectedCourses.keys(), ...chosen].map((c) => [c, semOf(c)]));
     const recent = Date.now() - 150 * DAY;
-    const all = [...detectedCourses.entries()].filter(([, v]) => v.last > recent).sort((a, b) => b[1].last - a[1].last);
-    const chosen = new Set(mine || all.map(([c]) => c));
-    (settings.myCourses || []).forEach((c) => { if (!detectedCourses.has(c)) all.push([c, { n: 0, last: 0 }]); });
-    const opts = () => all.map(([c, v]) => `<label class="opt${chosen.has(c) ? " on" : ""}"><input type="checkbox" data-c="${esc(c)}" ${chosen.has(c) ? "checked" : ""}>
-      <span class="bs-cdot" style="width:10px;height:10px;border-radius:4px;background:${colorOf(c)}"></span><b>${esc(c)}</b><small>${v.n || ""}</small></label>`).join("");
-    showModal(`<h3>My courses</h3><div class="sub">Tick the courses you're taking this semester. Only these show in the sidebar, the Courses view and the calendar. Untick wrong guesses too.</div>
-      <div class="grid" data-grid>${opts()}</div>
-      <div class="row"><input type="text" data-new placeholder="Add a course, e.g. MA 109" style="flex:1"><button class="bs-btn ghost" data-addc>Add</button></div>
-      <div class="end"><button class="bs-btn ghost" data-reset title="Go back to showing every course found">Show all found</button><button class="bs-btn" data-save>Save</button></div>`, (m) => {
-      const wireOpts = () => m.querySelectorAll("[data-c]").forEach((cb) => (cb.onchange = () => { cb.checked ? chosen.add(cb.dataset.c) : chosen.delete(cb.dataset.c); cb.closest(".opt").classList.toggle("on", cb.checked); }));
-      wireOpts();
+    // unticked courses wait at the bottom: Moodle ones you unticked, and codes seen in recent notices in case one really is yours
+    const extra = () => [...detectedCourses].filter(([c, v]) => !chosen.has(c) && (v.enrol || (v.n >= 2 && v.last > recent))).map(([c]) => c).sort();
+    // every semester from the one before your first up to the next one, so a course can move to a semester that has none yet
+    const prevSem = (k) => { const [y, n] = semParts(k); return n === 1 ? y - 1 + "-2" : y + "-" + (n - 1); };
+    const nextSem = (k) => { const [y, n] = semParts(k); return n === 1 ? y + "-2" : y + 1 + "-1"; };
+    const byStart = (x, y) => semStart(x) - semStart(y), today = semOfDate(Date.now());
+    const keys = () => {
+      const all = new Set([...chosen].map((c) => sem.get(c))), last = nextSem(today);
+      for (let k = prevSem([...all, today].sort(byStart)[0]), i = 0; i < 30 && semStart(k) <= semStart(last); i++, k = nextSem(k)) all.add(k);
+      return [...all].sort(byStart);
+    };
+    const opt = (c) => `<label class="opt${chosen.has(c) ? " on" : ""}"><input type="checkbox" data-c="${esc(c)}" ${chosen.has(c) ? "checked" : ""}>
+      <span class="bs-cdot" style="width:10px;height:10px;border-radius:4px;background:${colorOf(c)}"></span><b>${esc(c)}</b><small>${detectedCourses.get(c)?.n || ""}</small>
+      ${chosen.has(c) ? `<select data-sem="${esc(c)}" title="Move to another semester">${keys().map((k) => `<option value="${k}"${k === sem.get(c) ? " selected" : ""}>${semName(k)}</option>`).join("")}</select>` : ""}</label>`;
+    const body = () => {
+      const ks = keys().filter((k) => [...chosen].some((c) => sem.get(c) === k));
+      const ex = extra();
+      return ks.map((k, i) => `<h4>Sem ${i + 1} · ${semName(k)}</h4><div class="grid">${[...chosen].filter((c) => sem.get(c) === k).sort().map(opt).join("")}</div>`).join("")
+        + (ex.length ? `<h4>Not ticked</h4><div class="grid">${ex.map(opt).join("")}</div>` : "");
+    };
+    showModal(`<h3>My courses</h3><div class="sub">Sorted into semesters from your Moodle mails. Untick what you didn't take, and use a course's menu if it landed in the wrong semester.
+      Past semesters move to the bottom of the sidebar; TA calls, grades and re-exams for those courses still reach you.</div>
+      <div data-grid>${body()}</div>
+      <div class="row"><input type="text" data-new placeholder="Add a course, e.g. MA 109" style="flex:1"><select data-newsem>${keys().map((k) => `<option value="${k}"${k === (semInfo.current || today) ? " selected" : ""}>${semName(k)}</option>`).join("")}</select><button class="bs-btn ghost" data-addc>Add</button></div>
+      <div class="end"><button class="bs-btn ghost" data-reset title="Forget your changes and go back to what Moodle shows">Auto-detect again</button><button class="bs-btn" data-save>Save</button></div>`, (m) => {
+      const redraw = () => { m.querySelector("[data-grid]").innerHTML = body(); wire(); };
+      const wire = () => {
+        m.querySelectorAll("[data-c]").forEach((cb) => (cb.onchange = () => { cb.checked ? chosen.add(cb.dataset.c) : chosen.delete(cb.dataset.c); redraw(); }));
+        m.querySelectorAll("[data-sem]").forEach((sel) => (sel.onchange = () => { sem.set(sel.dataset.sem, sel.value); redraw(); }));
+      };
+      wire();
       const add = () => {
         const c = courseCode(m.querySelector("[data-new]").value);
         if (!c) return;
-        if (!all.some(([x]) => x === c)) all.unshift([c, detectedCourses.get(c) || { n: 0, last: 0 }]);
-        chosen.add(c);
-        m.querySelector("[data-grid]").innerHTML = opts(); wireOpts();
+        chosen.add(c); sem.set(c, m.querySelector("[data-newsem]").value);
+        redraw();
         m.querySelector("[data-new]").value = "";
       };
       m.querySelector("[data-addc]").onclick = add;
       m.querySelector("[data-new]").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); add(); } };
-      m.querySelector("[data-reset]").onclick = () => { settings.myCourses = null; saveSettings(); rebuildFlat(); m.hidden = true; update(); };
-      m.querySelector("[data-save]").onclick = () => { settings.myCourses = [...chosen].sort(); saveSettings(); rebuildFlat(); m.hidden = true; update(); };
+      m.querySelector("[data-reset]").onclick = () => { Object.assign(settings, { myCourses: null, courseOff: [], courseAdd: [], courseSem: {} }); saveSettings(); rebuildFlat(); m.hidden = true; update(); };
+      m.querySelector("[data-save]").onclick = () => {
+        settings.myCourses = null;
+        settings.courseOff = [...auto].filter((c) => !chosen.has(c)).sort();
+        settings.courseAdd = [...chosen].filter((c) => !auto.has(c)).sort();
+        // a course with no mail of its own would otherwise follow today's date into every new semester
+        settings.courseSem = Object.fromEntries([...chosen].filter((c) => sem.get(c) !== autoSemOf(c) || !detectedCourses.has(c)).map((c) => [c, sem.get(c)]));
+        saveSettings(); rebuildFlat(); m.hidden = true; update();
+      };
     });
   }
 
@@ -1267,11 +1373,12 @@
   function renderSide() {
     if (!ensureSide()) return;
     const recent = Date.now() - 150 * DAY;
-    const mine = myCourseSet();
-    const courseList = mine ? [...mine].sort().map((c) => [c, detectedCourses.get(c) || { n: 0, u: 0 }])
-      : [...detectedCourses.entries()].filter(([, c]) => c.n >= 2 && c.last > recent).sort((a, b) => a[0].localeCompare(b[0]));
+    const picked = !!(settings.myCourses || settings.courseOff?.length || settings.courseAdd?.length), stat = (c) => [c, detectedCourses.get(c) || { n: 0, u: 0 }];
+    const courseList = [...myCourseSet()].filter((c) => !isPastCourse(c)).sort().map(stat);
+    const pastSems = semInfo.list.filter((s) => semStart(s.key) < semStart(semInfo.current)).reverse();
     const count = (pred) => flat.reduce((n, m) => n + (pred(m) ? 1 : 0), 0);
-    const unread = (cat) => count((m) => !m.seen && !m.sent && (!cat || m.cat === cat) && !(settings.hideMuted && cat !== "notice" && mutedTags.has(m.tag)));
+    const unread = (cat) => count((m) => !m.seen && !m.sent && !m.past && (!cat || m.cat === cat) && !(settings.hideMuted && cat !== "notice" && isMuted(m)));
+    const cur = semInfo.list.find((s) => s.key === semInfo.current);
     const isOn = (k, course) => !!view && ((k === "calendar" && view.mode === "calendar") || (k === "digest" && view.mode === "digest") || (k === "attachments" && view.mode === "attachments")
       || (k === "comp" && view.comp) || (k === "flagged" && view.flagged) || (k === "unread" && view.unread && !view.q && view.cat === "all")
       || (course ? view.course === course : view.mode === "list" && !view.q && !view.course && !view.unread && !view.comp && !view.flagged && view.cat === k));
@@ -1292,10 +1399,12 @@
       ${item("unread", "inbox", null, "All unread", 0, unread())}
       ${item("attachments", "clip", null, "Files", 0, 0)}
       ${item("calendar", "cal", null, "Calendar", soon.length, 0)}
-      <h4><span data-toggle="courses">${sideOpen.courses ? "▾" : "▸"} My courses</span><a data-editcourses title="Choose your courses">Edit</a></h4>
+      <h4><span data-toggle="courses" ${cur ? `title="${esc(cur.label)}"` : ""}>${sideOpen.courses ? "▾" : "▸"} My courses</span><a data-editcourses title="Choose your courses and their semesters">Edit</a></h4>
       ${sideOpen.courses ? (courseList.length ? courseList.map(([c, v]) => item("courseX", "", colorOf(c), c, v.n, v.u, c)).join("")
         : `<div class="bs-more">${status.building ? "Reading your mail…" : "No courses yet. <a data-editcourses>Add yours</a>"}</div>`) : ""}
-      ${sideOpen.courses && !mine && courseList.length ? '<div class="bs-more">Auto-detected. <a data-editcourses>Pick yours</a></div>' : ""}
+      ${sideOpen.courses && !picked && courseList.length ? '<div class="bs-more">Auto-detected. <a data-editcourses>Pick yours</a></div>' : ""}
+      ${pastSems.length ? `<h4><span data-toggle="past">${sideOpen.past ? "▾" : "▸"} Past semesters</span></h4>` + (sideOpen.past ? pastSems.map((s) => `<div class="bs-sem">${esc(s.label)}</div>`
+        + s.courses.map((c) => item("courseX", "", colorOf(c), c, stat(c)[1].n, 0, c)).join("")).join("") : "") : ""}
       <h4><span data-toggle="upcoming">${sideOpen.upcoming ? "▾" : "▸"} Coming up</span></h4>
       ${sideOpen.upcoming ? (soon.length ? soon.slice(0, 5).map((e) => evCard(e, "c" + allEvents().indexOf(e))).join("") + (soon.length > 5 ? `<div class="bs-more"><a data-v="calendar">See all ${soon.length}</a></div>` : "")
         : `<div class="bs-more">${status.building || scanning ? "Looking for dates…" : "Nothing due in the next 3 weeks"}</div>`) : ""}
@@ -1314,7 +1423,8 @@
       else if (v === "unread") openView({ unread: true, title: "All unread" });
       else if (v === "comp") openView({ comp: true, title: "Competitions" });
       else if (v === "flagged") openView({ flagged: true, title: "Flagged" });
-      else if (v === "courseX") openView({ cat: "course", course: el.dataset.course, title: el.dataset.course });
+      else if (v === "courseX") { const c = el.dataset.course, s = isPastCourse(c) && semInfo.list.find((x) => x.key === semInfo.of.get(c));
+        openView({ cat: "course", course: c, title: c + (s ? " · " + s.label.split(" · ")[0] : "") }); }
       else openView({ cat: v, title: { course: "Courses", notice: "Notices", people: "People" }[v] });
     }));
     side.querySelectorAll("[data-ev]").forEach((el) => (el.onclick = () => showPop(allEvents()[+el.dataset.ev.slice(1)], el)));
@@ -1418,7 +1528,8 @@
       let hide = false;
       if (on && box === "INBOX") {
         const subj = (tr.querySelector("span.subject a") || tr.querySelector("span.subject") || tr.querySelector("td.subject a") || tr).textContent || "";
-        hide = mutedTags.has(listTag(subj.trim()));
+        const rid = tr.id.replace(/^rcmrow/, ""), uid = (/^\d+$/.test(rid) ? rid : atobSafe(rid)).split("-")[0]; // newer Roundcube base64-encodes it
+        hide = mutedTags.has(listTag(subj.trim())) && !byKey.get(box + ":" + uid)?.reach;
       }
       tr.classList.toggle("bs-muted-row", hide);
     }

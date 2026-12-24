@@ -23,9 +23,14 @@ in one long list. Webmail+ fixes that from inside the page you already use. No n
   each course, notices, competitions and new files. It opens on your first visit of the day; untick
   "Show the digest once a day" in the sidebar if you'd rather open it yourself (`g` then `t`).
 - **Smart views** in the sidebar: Digest, Flagged, Courses, Notices, People, Competitions, All unread, Files, Calendar.
-- **My courses.** Detected from Moodle and course mails. Click **Edit** to tick the courses you're
-  taking this semester or add a missing code. Each course gets its own page: what's coming up, who
-  writes to the course (click a name to see only their mails), mails that still need a date, then all mail.
+- **My courses, by semester.** A course is yours when Moodle (or its course forum) mails you about it; a code
+  mentioned in a notice, like a TA call for CH 111, doesn't count. Courses are sorted into semesters from the
+  Moodle code (`EE 229-2026-1` is Autumn 2026). Once a new semester starts, the old one moves to **Past semesters**
+  in the sidebar and its mail leaves the smart views, the digest and the calendar. TA and tutor calls, and
+  anything from your own offering (grades, re-exams), still reach you; search still finds everything. Click
+  **Edit** to untick a wrong guess, add a course or move one to another semester. Each course gets its own
+  page: what's coming up, who writes to the course (click a name to see only their mails), mails that still
+  need a date, then all mail.
 - **Calendar** of quizzes, exams and assignment deadlines read from your course mails. It understands
   "23rd Oct", "23/10", "Friday (23/10)", "2026-10-23", "tomorrow", "next Friday", "in 2 days",
   "by EOD", "2359 hrs" and more, and skips start dates, crib sessions, paper reviews and cancelled
