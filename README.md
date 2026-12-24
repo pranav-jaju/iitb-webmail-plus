@@ -19,14 +19,26 @@ in one long list. Webmail+ fixes that from inside the page you already use. No n
   and sent mail, not just the current page. Searching from the Sent folder shows only sent mail. Press **Enter** to also look inside mail bodies.
   Filters: `from:` `subject:` `course:` `is:unread` `is:flagged` `has:attachment` `in:` `after:2026-09-01`
   `before:` `newer:7d` `older:1m`.
-- **Smart views** in the sidebar: Flagged, Courses, Notices, People, Competitions, All unread, Files, Calendar.
-- **My courses.** Detected from Moodle and course mails. Click **Edit** to tick the courses you're
-  taking this semester or add a missing code. Each course gets its own view with unread count.
+- **Digest**: what came in today (or this week) and what's due, on one screen: unread mail from people,
+  each course, notices, competitions and new files. It opens on your first visit of the day; untick
+  "Show the digest once a day" in the sidebar if you'd rather open it yourself (`g` then `t`).
+- **Smart views** in the sidebar: Digest, Flagged, Courses, Notices, People, Competitions, All unread, Files, Calendar.
+- **My courses, by semester.** A course is yours when Moodle (or its course forum) mails you about it; a code
+  mentioned in a notice, like a TA call for CH 111, doesn't count. Courses are sorted into semesters from the
+  Moodle code (`EE 229-2026-1` is Autumn 2026). Once a new semester starts, the old one moves to **Past semesters**
+  in the sidebar and its mail leaves the smart views, the digest and the calendar. TA and tutor calls, and
+  anything from your own offering (grades, re-exams), still reach you; search still finds everything. Click
+  **Edit** to untick a wrong guess, add a course or move one to another semester. Each course gets its own
+  page: what's coming up, who writes to the course (click a name to see only their mails), mails that still
+  need a date, then all mail.
 - **Calendar** of quizzes, exams and assignment deadlines read from your course mails. It understands
   "23rd Oct", "23/10", "Friday (23/10)", "2026-10-23", "tomorrow", "next Friday", "in 2 days",
   "by EOD", "2359 hrs" and more, and skips start dates, crib sessions, paper reviews and cancelled
-  dates. You decide what shows, can hide wrong entries, add your own, and export to
-  Google / Apple Calendar (`.ics`).
+  dates. You decide what shows, can hide wrong entries, add your own, and send any entry to
+  Google Calendar in one click (or export `.ics` for Apple / Outlook).
+- **Dates in the mail you're reading**: a small strip above the mail lists the dates in it, each with
+  a Google Calendar link. It opens Google's own "new event" page filled in; nothing is added until you
+  press Save there.
 - **Check these**: course mails that talk about a quiz or deadline but give no readable date are
   listed next to the calendar, so nothing slips by silently.
 - **Competitions**: hackathons, challenges, contests and case comps in one place, without seminars
@@ -61,7 +73,7 @@ IITB Webmail+ in `chrome://extensions`, then reload webmail.
 | `/` | Jump to search |
 | `j` `k` or `↓` `↑`, `Enter` | Move through results, open |
 | `g` then `f` / `u` / `c` / `n` / `p` / `x` | Flagged, Unread, Courses, Notices, People, Competitions |
-| `g` then `d` / `a` | Calendar, Files |
+| `g` then `d` / `a` / `t` | Calendar, Files, Digest |
 | `Esc` | Close the panel |
 | `?` | Help |
 
@@ -70,7 +82,8 @@ IITB Webmail+ in `chrome://extensions`, then reload webmail.
 - Runs only on `webmail.iitb.ac.in` and uses the session you are already logged in with. It never
   asks for or sees your password or SSO token.
 - Your mail list (subjects, senders, dates) is kept in your own browser's local storage, per account.
-- Nothing is sent anywhere else: no server, no analytics, no third-party requests.
+- Nothing is sent anywhere else: no server, no analytics, no third-party requests. The Google Calendar
+  links are plain links: Google only sees that event, and only when you click one.
 - Mail bodies are read only for recent course and notice mails (to find dates), using the webmail's
   "view source", which does not mark mail as read.
 
