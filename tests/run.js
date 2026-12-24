@@ -13,3 +13,4 @@ for (const c of cases) {
   if (pass) ok++; else console.log("FAIL", c.subj, "\n  want", c.want, "not", c.not || [], "\n  got ", got);
 }
 console.log(ok + "/" + cases.length + " pass");
+if (ok < cases.length) process.exitCode = 1; // so a broken date reader fails CI and pre-commit checks

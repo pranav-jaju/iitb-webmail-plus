@@ -660,10 +660,12 @@
   function icsFor(list) {
     const f = (ts) => new Date(ts).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
     const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//webmail-plus//EN"];
+    const day = (ts) => { const d = new Date(ts); return d.getFullYear() + String(d.getMonth() + 1).padStart(2, "0") + String(d.getDate()).padStart(2, "0"); };
     for (const e of [].concat(list)) {
-      const start = e.hasTime ? e.ts - 3600 * 1000 : e.ts;
-      lines.push("BEGIN:VEVENT", "UID:" + e.id.replace(/[^\w.-]/g, "_") + "@webmail-plus", "DTSTAMP:" + f(Date.now()),
-        "DTSTART:" + f(start), "DTEND:" + f(e.hasTime ? e.ts : e.ts + 60000),
+      // a deadline is the hour before it; a quiz or talk starts at its time; no time at all is an all-day entry, not 23:59
+      const when = !e.hasTime ? ["DTSTART;VALUE=DATE:" + day(e.ts), "DTEND;VALUE=DATE:" + day(e.ts + DAY)]
+        : e.type === "deadline" ? ["DTSTART:" + f(e.ts - 3600 * 1000), "DTEND:" + f(e.ts)] : ["DTSTART:" + f(e.ts), "DTEND:" + f(e.ts + 3600 * 1000)];
+      lines.push("BEGIN:VEVENT", "UID:" + e.id.replace(/[^\w.-]/g, "_") + "@webmail-plus", "DTSTAMP:" + f(Date.now()), ...when,
         "SUMMARY:" + ((e.course ? e.course + ": " : "") + e.title).replace(/[,;\n]/g, " "),
         "DESCRIPTION:" + (e.detail || "").replace(/[,;\n]/g, " ") + (e.m ? " (from " + e.m.from.replace(/[,;]/g, " ") + ")" : ""),
         "BEGIN:VALARM", "TRIGGER:-PT12H", "ACTION:DISPLAY", "DESCRIPTION:Reminder", "END:VALARM", "END:VEVENT");
@@ -676,6 +678,8 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   }
   // ---------- query: words + filters ----------
+  // "2026-09-01" is midnight here, not midnight UTC (which is 5:30 in the morning in India)
+  const dayStart = (v) => { const m = v.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/); return m ? new Date(+m[1], m[2] - 1, +m[3]).getTime() : Date.parse(v); };
   function parseQuery(q) {
     const f = { terms: [], from: [], subject: [], course: [], folder: "", unread: false, flagged: false, att: false, after: 0, before: 0 };
     for (const tok of q.match(/\S+:"[^"]*"|"[^"]*"|\S+/g) || []) {
@@ -689,8 +693,8 @@
       else if (k === "is" && /^unread|new$/i.test(v)) f.unread = true;
       else if (k === "is" && /^(flagged|starred|star)$/i.test(v)) f.flagged = true;
       else if (k === "has" && /^att/i.test(v)) f.att = true;
-      else if ((k === "after" || k === "since") && !isNaN(Date.parse(v))) f.after = Date.parse(v);
-      else if (k === "before" && !isNaN(Date.parse(v))) f.before = Date.parse(v);
+      else if ((k === "after" || k === "since") && !isNaN(dayStart(v))) f.after = dayStart(v);
+      else if (k === "before" && !isNaN(dayStart(v))) f.before = dayStart(v);
       else if (k === "newer" || k === "older") {
         const d = v.match(/^(\d+)([dwmy])$/i);
         if (d) { const ms = +d[1] * { d: 1, w: 7, m: 30, y: 365 }[d[2].toLowerCase()] * DAY; if (k === "newer") f.after = Date.now() - ms; else f.before = Date.now() - ms; }
