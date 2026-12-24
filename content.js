@@ -4,8 +4,10 @@
 // - Smart sidebar: My courses (you pick them), Notices, People, Unread, Attachments, Calendar
 // - Calendar of quiz / assignment deadlines read from course and notice mails; you choose what shows
 // - Attachments finder, mute mailing lists, mark a whole view as read, keyboard shortcuts (press ?)
+// - A digest of today or this week, an overview on each course, any date straight into Google Calendar
 // - A cleaner look for the whole webmail (theme.css), switchable off in the sidebar
-// Everything uses your logged-in session and stays in your browser; nothing leaves webmail.iitb.ac.in.
+// Everything uses your logged-in session and stays in your browser; nothing leaves webmail.iitb.ac.in
+// unless you click a Google Calendar link, which opens that one event on calendar.google.com.
 (() => {
   if (!window.rcmail || rcmail.env.task !== "mail" || window.__bsLoaded) return;
   window.__bsLoaded = true;
@@ -128,6 +130,8 @@
   const COMP_RE = /\b(competitions?|compet[ie]|hackathons?|\w*-?a-?thons?|ideathons?|datathons?|challenges?|contests?|olympiads?|case[- ]?comps?|case study competition|championships?|tournaments?|prize pool|prizes?|bounty|grand finale|qualifier|round 1|cash prize|pitch(?:ing)? fest|startup fest)\b/i;
   const NOT_COMP_RE = /\b(ph\.?\s?d|defen[cs]e|thesis|viva|seminar|colloquium|lecture|course|assignment|quiz|exam|tutorial|webinar|placement talk|alumni talk|hostel|mess)\b/i;
   const isCompetition = (m) => !m.course && COMP_RE.test(m.subj) && !NOT_COMP_RE.test(m.subj) && !/\bmarathons?\b/i.test(m.subj);
+  // "Prof X (via EE 229)" and "Prof X" are the same person on a course page
+  const personOf = (m) => m.from.replace(/\s*\(via [^)]*\)|\s+via\s+\S.*$/i, "").trim() || m.email;
   function categoryOf(m) {
     if (m.course) return "course";
     if (m.tag || NOTICE_FROM.test(m.from) || NOTICE_FROM.test(m.email)) return "notice";
@@ -136,7 +140,7 @@
 
 
   // ---------- settings (kept in this browser) ----------
-  const DEFAULT_SETTINGS = { theme: true, hideMuted: true, myCourses: null,
+  const DEFAULT_SETTINGS = { theme: true, hideMuted: true, myCourses: null, digestDaily: true,
     cal: { quiz: true, deadline: true, event: false, other: false, myOnly: true } };
   let settings = { ...DEFAULT_SETTINGS, ...ls.get("bs-settings", {}) };
   settings.cal = { ...DEFAULT_SETTINGS.cal, ...(settings.cal || {}) };
@@ -551,6 +555,7 @@
   const cleanSubject = (s) => s.replace(/^\s*(?:(?:re|fwd?|fw)\s*:\s*)*/i, "").replace(/^\[[^\]]+\]\s*/, "")
     .replace(/\b([A-Z]{2,3})\s?(\d{3}[A-Z]?)-\d{4}-\d-[A-Z0-9]+\s*:?\s*/, "").trim();
 
+  const RANK = { quiz: 0, deadline: 1, event: 2, other: 3 }; // one date per day and mail: the quiz beats the talk
   // every date found in the last ~4 months of mail, one per mail+day, newest info wins
   let allEventsCache = [], checkCache = [];
   function allEvents() {
@@ -577,8 +582,7 @@
         if (d.type === "skip") continue;
         const day = new Date(d.ts).toDateString();
         const prev = perDay.get(day);
-        const rank = { quiz: 0, deadline: 1, event: 2, other: 3 };
-        if (!prev || rank[d.type] < rank[prev.type] || (d.hasTime && !prev.hasTime)) perDay.set(day, d);
+        if (!prev || RANK[d.type] < RANK[prev.type] || (d.hasTime && !prev.hasTime)) perDay.set(day, d);
       }
       for (const d of perDay.values()) {
         const title = d.label || cleanSubject(m.subj) || m.subj;
@@ -657,8 +661,9 @@
       update();
     } finally { scanning = false; }
   }
+  const utc = (ts) => new Date(ts).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
   function icsFor(list) {
-    const f = (ts) => new Date(ts).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+    const f = utc;
     const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//webmail-plus//EN"];
     for (const e of [].concat(list)) {
       const start = e.hasTime ? e.ts - 3600 * 1000 : e.ts;
@@ -674,6 +679,17 @@
     a.download = ([].concat(list).length > 1 ? "iitb-deadlines" : ([].concat(list)[0].title.slice(0, 40).replace(/[^\w ]+/g, "") || "event")) + ".ics";
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+  // Google Calendar's own "new event" page, filled in. Nothing is added until you press Save there,
+  // and no Google login or key ever touches the extension.
+  function gcalUrl(e) {
+    const ymd = (ts) => { const d = new Date(ts); return d.getFullYear() + String(d.getMonth() + 1).padStart(2, "0") + String(d.getDate()).padStart(2, "0"); };
+    const p = { action: "TEMPLATE", text: (e.course ? e.course + ": " : "") + e.title,
+      details: [e.detail !== e.title && e.detail, e.src && "“" + e.src + "”", e.m && "From " + e.m.from].filter(Boolean).join("\n") };
+    // a deadline is the hour before it; a quiz or talk starts at its time; no time at all is an all-day entry, not 23:59
+    if (e.ts) p.dates = !e.hasTime ? ymd(e.ts) + "/" + ymd(e.ts + DAY)
+      : e.type === "deadline" ? utc(e.ts - 3600 * 1000) + "/" + utc(e.ts) : utc(e.ts) + "/" + utc(e.ts + 3600 * 1000);
+    return "https://calendar.google.com/calendar/render?" + new URLSearchParams(p);
   }
   // ---------- query: words + filters ----------
   function parseQuery(q) {
@@ -836,10 +852,16 @@
   #bs-cal .side{width:280px;flex:none;overflow:auto}
   #bs-cal .side h3{margin:2px 10px 6px;font:600 11px var(--bs-font);color:var(--bs-mut);text-transform:uppercase;letter-spacing:.05em}
   #bs-pop .m.q{font-style:italic;border-left:2px solid var(--bs-line);padding-left:8px;margin:6px 0}
-  #bs-cal .bs-chk{padding:9px 10px;margin:4px 0;border:1px dashed var(--bs-line);border-radius:8px;font-size:13px}
-  #bs-cal .bs-chk .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#bs-cal .bs-chk .t b{font-weight:500}
-  #bs-cal .bs-chk .s{color:var(--bs-mut);font-size:12px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-  #bs-cal .bs-chk .a{display:flex;gap:12px;margin-top:5px;font-size:12px}
+  .bs-chk{padding:9px 10px;margin:4px 0;border:1px dashed var(--bs-line);border-radius:8px;font-size:13px}
+  .bs-chk .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bs-chk .t b{font-weight:500}
+  .bs-chk .s{color:var(--bs-mut);font-size:12px;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .bs-chk .a{display:flex;gap:12px;margin-top:5px;font-size:12px}
+  #bs-panel .bs-chk{margin:4px 20px}
+  #bs-panel .bs-group a{float:right;text-transform:none;letter-spacing:0;font-weight:500}
+  #bs-panel .bs-group .bs-cdot{display:inline-block;margin:0 6px 1px 0}
+  #bs-panel .bs-who{display:flex;flex-wrap:wrap;gap:6px;padding:2px 20px 6px}
+  #bs-panel .bs-moreln{padding:6px 20px 2px;font-size:12.5px}
+  a.bs-btn{display:inline-block;text-decoration:none}
   #bs-pop{position:fixed;z-index:10001;width:290px;padding:14px 16px}
   #bs-pop h5{margin:6px 0 4px;font:600 15px var(--bs-font)}
   #bs-pop .m{color:var(--bs-mut);font-size:12.5px;margin:2px 0}
@@ -896,6 +918,7 @@
     if (v.mode === "calendar" || v.mode === "upcoming") return openCalendar();
     closeCalendar();
     view = { cat: "all", unread: false, att: false, q: "", mode: "list", ...v };
+    if (view.mode === "digest") ls.set("bs-digest-day", new Date().toDateString());
     sel = -1;
     if (!panel) { panel = document.createElement("div"); panel.id = "bs-panel"; document.body.appendChild(panel); }
     panel.hidden = false;
@@ -912,7 +935,7 @@
     if (view.att) f.att = true;
     if (view.flagged) f.flagged = true;
     const hideMuted = settings.hideMuted && view.cat !== "notice" && !view.q && !view.comp && !view.flagged;
-    let rows = flat.filter((m) => (view.cat === "all" ? view.q || !m.sent : m.cat === view.cat) && (!view.course || m.course === view.course) && (!view.comp || m.comp)
+    let rows = flat.filter((m) => (view.cat === "all" ? view.q || !m.sent : m.cat === view.cat) && (!view.course || m.course === view.course) && (!view.who || personOf(m) === view.who) && (!view.comp || m.comp)
       && !(hideMuted && mutedTags.has(m.tag)) && matches(m, f));
     if (view.q && bodies.q === view.q && bodies.rows) {
       const have = new Set(rows.map((m) => m.mbox + ":" + m.uid));
@@ -933,6 +956,7 @@
 
   function renderPanel() {
     if (!panel || panel.hidden || !view) return;
+    if (view.mode === "digest") return renderDigest();
     const { rows, f } = currentRows();
     shown = rows;
     const hl = highlighter(f.terms.concat(f.from, f.subject));
@@ -952,7 +976,6 @@
         .map(([g, items]) => `<div class="bs-group">${esc(g)} · ${items.length}</div>` + items.map(([m, i]) => rowHtml(m, i, hl)).join("")).join("");
     } else list = rows.slice(0, MAX_SHOWN).map((m, i) => rowHtml(m, i, hl)).join("");
     if (rows.length > MAX_SHOWN) list += `<div class="bs-empty">Showing the newest ${MAX_SHOWN}. Add a word or filter to narrow it down.</div>`;
-    const courseEv = view.course ? upcoming(60).filter((e) => e.course === view.course) : [];
     const foot = [];
     if (view.q) foot.push(bodies.q === view.q ? (bodies.rows ? "Includes matches inside mail bodies." : "Also checking inside mail bodies…") : "Press Enter to also search inside mail bodies.");
     if (unreadN) foot.push(`<a data-markread>Mark ${unreadN > 1 ? "all " + unreadN : "it"} as read</a>`);
@@ -961,8 +984,64 @@
       <div class="bs-meta">${meta}</div>
       <div class="bs-chips">${view.course || view.comp || view.flagged ? "" : chip("all", "All", view.cat === "all") + chip("course", "Courses", view.cat === "course") + chip("notice", "Notices", view.cat === "notice") + chip("people", "People", view.cat === "people") + (view.q ? chip("sent", "Sent", view.cat === "sent") : "")}${chip("unread", "Unread", view.unread)}${chip("att", "Files", view.att)}</div>
       ${status.building ? `<div class="bs-bar"><i style="width:${pct}%"></i></div>` : ""}</div>
-      <div class="bs-list">${courseEv.length ? `<div class="bs-group">Coming up</div>` + courseEv.map((e) => evCard(e, "c" + allEvents().indexOf(e))).join("") + '<div class="bs-group">All mails</div>' : ""}${list}</div>
+      <div class="bs-list">${view.course ? courseOverview(view.course) : ""}${list}</div>
       ${foot.length ? `<div class="bs-foot">${foot.join("")}</div>` : ""}`;
+    wirePanel();
+  }
+
+  // a course page: what's coming, who writes to the course (click to see only their mails), what still needs a date
+  let panelChecks = [];
+  function courseOverview(course) {
+    const evs = upcoming(60).filter((e) => e.course === course);
+    const people = new Map();
+    for (const m of flat) if (m.course === course) { const p = personOf(m); if (p && !/moodle|no-?reply/i.test(p)) people.set(p, (people.get(p) || 0) + 1); }
+    const top = [...people.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6);
+    panelChecks = checks().filter((c) => c.course === course);
+    let html = "";
+    if (evs.length) html += '<div class="bs-group">Coming up</div>' + evs.map((e) => evCard(e, "c" + allEvents().indexOf(e))).join("");
+    if (top.length > 1 || view.who) html += '<div class="bs-group">Who writes</div><div class="bs-who">'
+      + top.map(([p, n]) => `<button class="bs-chipbtn${view.who === p ? " on" : ""}" data-who="${esc(p)}">${esc(p)} · ${n}</button>`).join("") + "</div>";
+    if (panelChecks.length) html += `<div class="bs-group">No date found · ${panelChecks.length}</div>` + panelChecks.slice(0, 3).map((c, i) => `<div class="bs-chk" data-chk="${i}">
+      <div class="t"><b>${esc(c.title)}</b></div><div class="s">${esc(c.detail)}</div><div class="a"><a data-open>Open</a><a data-add>Add date</a><a data-dismiss>Dismiss</a></div></div>`).join("");
+    return html ? html + '<div class="bs-group">All mails</div>' : "";
+  }
+
+  // ---------- digest: what came in and what's due, for today or the week ----------
+  function renderDigest() {
+    const week = view.span === "week", now = Date.now(), since = now - (week ? 7 : 1) * DAY;
+    const until = new Date(); until.setHours(23, 59, 59, 999); until.setDate(until.getDate() + (week ? 6 : 1));
+    const due = events().filter((e) => e.ts > now - 6 * 3600 * 1000 && e.ts <= until);
+    const fresh = flat.filter((m) => m.ts >= since && !m.sent && !mutedTags.has(m.tag));
+    // a mail opened from here stays listed (now read) instead of jumping out from under the cursor
+    const keep = view.keep || (view.keep = new Set()), key = (m) => m.mbox + ":" + m.uid;
+    const unread = (m) => !m.seen || keep.has(key(m));
+    shown = [];
+    const listed = new Set();
+    const rows = (list, max) => list.slice(0, max).map((m) => { listed.add(m); keep.add(key(m)); shown.push(m); return rowHtml(m, shown.length - 1, esc); }).join("");
+    const more = (n, max, go, label) => (n > max ? `<div class="bs-moreln"><a data-go="${esc(go)}">${label}</a></div>` : "");
+    let html = "";
+    if (due.length) html += `<div class="bs-group">${week ? "Due in the next 7 days" : "Due today and tomorrow"}</div>` + due.map((e) => evCard(e, "c" + allEvents().indexOf(e))).join("");
+    // people first: a mail from a person usually wants a reply, a notice doesn't
+    const people = fresh.filter((m) => m.cat === "people" && unread(m));
+    if (people.length) html += `<div class="bs-group">People · ${people.length}</div>` + rows(people, 5) + more(people.length, 5, "people", `All ${people.length}`);
+    const byCourse = new Map();
+    for (const m of fresh) if (m.course && unread(m)) { if (!byCourse.has(m.course)) byCourse.set(m.course, []); byCourse.get(m.course).push(m); }
+    for (const [c, list] of [...byCourse].sort((a, b) => a[0].localeCompare(b[0])))
+      html += `<div class="bs-group"><span class="bs-cdot" style="background:${colorOf(c)}"></span>${esc(c)} · ${list.length}<a data-go="course:${esc(c)}">Open</a></div>` + rows(list, 3);
+    const notices = fresh.filter((m) => m.cat === "notice" && unread(m));
+    if (notices.length) html += `<div class="bs-group">Notices · ${notices.length}</div>` + rows(notices, 5) + more(notices.length, 5, "notice", `All ${notices.length}`);
+    const comps = fresh.filter((m) => m.comp && !listed.has(m));
+    if (comps.length) html += `<div class="bs-group">Competitions · ${comps.length} new</div>` + rows(comps, 3) + more(comps.length, 3, "comp", `All ${comps.length}`);
+    const files = fresh.filter((m) => m.att && !listed.has(m));
+    if (files.length) html += `<div class="bs-group">Files · ${files.length} new</div>` + rows(files, 3) + more(files.length, 3, "files", "Open Files");
+    if (!html) html = `<div class="bs-empty">${status.building ? "Still reading your mail…" : `Nothing new ${week ? "this week" : "since yesterday"}, and nothing due.`}</div>`;
+    const unreadN = shown.filter((m) => !m.seen).length;
+    const chip = (k, label) => `<button class="bs-chipbtn${(view.span || "day") === k ? " on" : ""}" data-span="${k}">${label}</button>`;
+    panel.innerHTML = `<div class="bs-h"><div class="bs-h1"><b>Digest</b><button class="bs-x" title="Close (Esc)">×</button></div>
+      <div class="bs-meta">Since ${esc(showWhen(since, !week).replace(/^Yesterday/, "yesterday"))} · updated ${ago(status.updated)}</div>
+      <div class="bs-chips">${chip("day", "Today")}${chip("week", "This week")}</div></div>
+      <div class="bs-list">${html}</div>
+      ${unreadN ? `<div class="bs-foot"><a data-markread>Mark ${unreadN > 1 ? "these " + unreadN : "it"} as read</a></div>` : ""}`;
     wirePanel();
   }
 
@@ -980,6 +1059,21 @@
     const mr = panel.querySelector("[data-markread]");
     if (mr) mr.onclick = () => markRead(shown.filter((m) => !m.seen));
     panel.querySelectorAll("[data-ev]").forEach((el) => (el.onclick = (ev) => showPop(allEvents()[+el.dataset.ev.slice(1)], el)));
+    panel.querySelectorAll("[data-span]").forEach((b) => (b.onclick = () => { view.span = b.dataset.span; sel = -1; renderPanel(); }));
+    panel.querySelectorAll("[data-who]").forEach((b) => (b.onclick = () => { view.who = view.who === b.dataset.who ? "" : b.dataset.who; sel = -1; renderPanel(); }));
+    panel.querySelectorAll("[data-go]").forEach((a) => (a.onclick = () => {
+      const [k, c] = a.dataset.go.split(":");
+      if (k === "course") openView({ cat: "course", course: c, title: c });
+      else if (k === "comp") openView({ comp: true, title: "Competitions" });
+      else if (k === "files") openView({ mode: "attachments", att: true, title: "Files" });
+      else openView({ cat: k, unread: true, title: { people: "People", notice: "Notices" }[k] });
+    }));
+    panel.querySelectorAll("[data-chk]").forEach((el) => {
+      const c = panelChecks[+el.dataset.chk];
+      el.querySelector("[data-open]").onclick = () => openMail(c.m);
+      el.querySelector("[data-add]").onclick = () => addEventModal(Date.now(), { title: c.title, course: c.course, type: QUIZ_RE.test(c.title + " " + c.detail) ? "quiz" : "deadline", dismiss: c.id });
+      el.querySelector("[data-dismiss]").onclick = () => hideEvent(c.id);
+    });
     panel.querySelectorAll(".bs-r[data-i]").forEach((el) => (el.onclick = (ev) => {
       const mute = ev.target.closest("[data-mute]");
       if (mute) { ev.stopPropagation(); return setMuted(mute.dataset.mute, !mutedTags.has(mute.dataset.mute)); }
@@ -1073,11 +1167,13 @@
     pop.innerHTML = `<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">${courseChip(e.course)}<span class="bs-chip" style="margin:0">${esc(TYPES[e.type] || "Date")}</span></div>
       <h5>${esc(e.title)}</h5><div class="m">${esc(showWhen(e.ts, e.hasTime))}</div>
       ${e.detail && e.detail !== e.title ? `<div class="m">${esc(e.detail)}</div>` : ""}${e.src ? `<div class="m q">“${esc(e.src)}”</div>` : ""}${e.m ? `<div class="m">From ${esc(e.m.from)}</div>` : ""}
-      <div class="a">${e.m ? '<button class="bs-btn" data-open>Open mail</button>' : ""}<button class="bs-btn ghost" data-ics>Add to calendar</button>
+      <div class="a">${e.m ? '<button class="bs-btn" data-open>Open mail</button>' : ""}<a class="bs-btn ghost" href="${esc(gcalUrl(e))}" target="_blank" rel="noopener" title="Opens a filled-in event in Google Calendar; press Save there">Google Calendar</a>
+      <button class="bs-btn ghost" data-ics title="For Apple Calendar, Outlook and others">.ics</button>
       <button class="bs-btn ghost" data-hide>${e.manual ? "Delete" : "Hide"}</button></div>`;
     document.body.appendChild(pop);
     const r = anchor.getBoundingClientRect();
-    const left = Math.min(r.left, window.innerWidth - 316), top = r.bottom + 6 + 220 > window.innerHeight ? Math.max(8, r.top - 226) : r.bottom + 6;
+    const h = pop.offsetHeight || 220;
+    const left = Math.min(r.left, window.innerWidth - 316), top = r.bottom + 6 + h > window.innerHeight ? Math.max(8, r.top - h - 6) : r.bottom + 6;
     Object.assign(pop.style, { left: Math.max(8, left) + "px", top: top + "px" });
     const o = pop.querySelector("[data-open]");
     if (o) o.onclick = () => { closePop(); closeCalendar(); openMail(e.m); };
@@ -1154,6 +1250,7 @@
     trophy: '<path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/>',
     inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
     clip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+    digest: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
     flag: '<path d="M4 22V4a1 1 0 0 1 1-1h12l-2 4 2 4H5"/>',
     cal: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
   };
@@ -1175,7 +1272,7 @@
       : [...detectedCourses.entries()].filter(([, c]) => c.n >= 2 && c.last > recent).sort((a, b) => a[0].localeCompare(b[0]));
     const count = (pred) => flat.reduce((n, m) => n + (pred(m) ? 1 : 0), 0);
     const unread = (cat) => count((m) => !m.seen && !m.sent && (!cat || m.cat === cat) && !(settings.hideMuted && cat !== "notice" && mutedTags.has(m.tag)));
-    const isOn = (k, course) => !!view && ((k === "calendar" && view.mode === "calendar") || (k === "attachments" && view.mode === "attachments")
+    const isOn = (k, course) => !!view && ((k === "calendar" && view.mode === "calendar") || (k === "digest" && view.mode === "digest") || (k === "attachments" && view.mode === "attachments")
       || (k === "comp" && view.comp) || (k === "flagged" && view.flagged) || (k === "unread" && view.unread && !view.q && view.cat === "all")
       || (course ? view.course === course : view.mode === "list" && !view.q && !view.course && !view.unread && !view.comp && !view.flagged && view.cat === k));
     const item = (key, icon, bg, label, n, u, course = "") => `<div class="bs-i${isOn(key, course) ? " on" : ""}" data-v="${key}" ${course ? `data-course="${esc(course)}"` : ""}>
@@ -1186,6 +1283,7 @@
     const tagList = [...tags.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12);
     side.innerHTML = `
       <h4><span>Smart views</span><a data-help title="Shortcuts and search tips">?</a></h4>
+      ${item("digest", "digest", null, "Digest", 0, 0)}
       ${item("flagged", "flag", null, "Flagged", count((m) => m.flagged && !m.sent), 0)}
       ${item("course", "book", null, "Courses", 0, unread("course"))}
       ${item("notice", "bell", null, "Notices", 0, unread("notice"))}
@@ -1206,10 +1304,12 @@
       ${sideOpen.lists ? tagList.map(([t, n]) => `<div class="bs-i" data-tag="${esc(t)}" title="Click to ${mutedTags.has(t) ? "unmute" : "mute"}">
         <span class="n" style="${mutedTags.has(t) ? "opacity:.5;text-decoration:line-through" : ""}">${esc(t)}</span><span class="c">${n}</span></div>`).join("")
         + `<div class="bs-more"><label><input type="checkbox" data-set="hideMuted" ${settings.hideMuted ? "checked" : ""}> Hide muted lists from Inbox</label></div>` : ""}
-      <div class="bs-more" style="margin-top:12px"><label><input type="checkbox" data-set="theme" ${settings.theme ? "checked" : ""}> Webmail+ look</label></div>`;
+      <div class="bs-more" style="margin-top:12px"><label><input type="checkbox" data-set="theme" ${settings.theme ? "checked" : ""}> Webmail+ look</label></div>
+      <div class="bs-more"><label><input type="checkbox" data-set="digestDaily" ${settings.digestDaily ? "checked" : ""}> Show the digest once a day</label></div>`;
     side.querySelectorAll("[data-v]").forEach((el) => (el.onclick = () => {
       const v = el.dataset.v;
       if (v === "calendar") openCalendar();
+      else if (v === "digest") openView({ mode: "digest", span: view?.span || "day" });
       else if (v === "attachments") openView({ mode: "attachments", att: true, title: "Files" });
       else if (v === "unread") openView({ unread: true, title: "All unread" });
       else if (v === "comp") openView({ comp: true, title: "Competitions" });
@@ -1334,7 +1434,7 @@
       help.id = "bs-help";
       help.innerHTML = `<div><h3>Webmail+ shortcuts</h3>
         <p><kbd>/</kbd> search · <kbd>Esc</kbd> close · <kbd>j</kbd><kbd>k</kbd> or <kbd>↓</kbd><kbd>↑</kbd> move through results · <kbd>Enter</kbd> open<br>
-        <kbd>g</kbd> then <kbd>u</kbd> unread · <kbd>c</kbd> courses · <kbd>n</kbd> notices · <kbd>p</kbd> people · <kbd>x</kbd> competitions · <kbd>f</kbd> flagged · <kbd>d</kbd> calendar · <kbd>a</kbd> files<br>
+        <kbd>g</kbd> then <kbd>u</kbd> unread · <kbd>c</kbd> courses · <kbd>n</kbd> notices · <kbd>p</kbd> people · <kbd>x</kbd> competitions · <kbd>f</kbd> flagged · <kbd>d</kbd> calendar · <kbd>a</kbd> files · <kbd>t</kbd> digest<br>
         <kbd>?</kbd> this help</p>
         <b>Search tips</b><p>Words match subject and sender, ignoring spaces and dashes (EE229 = EE 229).<br>
         <code>from:mulleti</code> <code>subject:quiz</code> <code>course:EE229</code> <code>is:unread</code> <code>is:flagged</code> <code>has:attachment</code><br>
@@ -1401,10 +1501,43 @@
       gPending = 0;
       const go = { u: () => openView({ unread: true, title: "All unread" }), c: () => openView({ cat: "course", title: "Courses" }),
         n: () => openView({ cat: "notice", title: "Notices" }), x: () => openView({ comp: true, title: "Competitions" }), f: () => openView({ flagged: true, title: "Flagged" }), p: () => openView({ cat: "people", title: "People" }),
-        d: () => openCalendar(), a: () => openView({ mode: "attachments", att: true, title: "Files" }) }[e.key];
+        d: () => openCalendar(), a: () => openView({ mode: "attachments", att: true, title: "Files" }), t: () => openView({ mode: "digest", span: "day" }) }[e.key];
       if (go) { e.preventDefault(); go(); }
     }
   }, true);
+
+  // ---------- dates in the mail you're reading -> Google Calendar ----------
+  // The preview pane is a same-origin frame, so its text can be read from here once it loads.
+  const STRIP_CSS = `.bs-dates{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;margin:0 0 12px;padding:7px 12px;border:1px solid #ececef;border-radius:8px;
+    font:13px/1.5 "Inter",-apple-system,"Segoe UI",Roboto,sans-serif;color:#71717a}.bs-dates b{font-weight:500;color:#18181b}
+    .bs-dates a{color:#4f46e5;text-decoration:none;margin-left:6px}html.dark-mode .bs-dates{border-color:#27272a;color:#a1a1aa}
+    html.dark-mode .bs-dates b{color:#e4e4e7}html.dark-mode .bs-dates a{color:#a5b4fc}`;
+  function annotateMail(doc, rc) {
+    const body = doc && doc.querySelector("#messagebody");
+    if (!body || !rc || !rc.env.uid || doc.querySelector(".bs-dates")) return;
+    const mbox = rc.env.mailbox || "INBOX", m = byKey.get(mbox + ":" + rc.env.uid);
+    const subj = m ? m.subj : (doc.querySelector("h2.subject")?.textContent || "").replace(/^\s*subject:?\s*/i, "").trim();
+    const title = cleanSubject(subj) || subj || "From webmail", course = m ? m.course : courseOf(subj, "");
+    // dates like "tomorrow" need the day the mail was sent. A mail not in the index is either brand new (now is right)
+    // or in Trash / Junk / Drafts, which are never indexed: there we can't tell, so no dates are read
+    const ref = m ? m.ts : EXCLUDED().has(mbox) ? 0 : Date.now();
+    const perDay = new Map();
+    for (const d of ref ? findDates(subj + "\n" + body.innerText.slice(0, 20000), ref, subj) : []) {
+      if (d.type === "start" || d.ts < Date.now() - 6 * 3600 * 1000) continue;
+      const k = new Date(d.ts).toDateString(), prev = perDay.get(k);
+      if (!prev || RANK[d.type] < RANK[prev.type] || (d.hasTime && !prev.hasTime)) perDay.set(k, d);
+    }
+    const list = [...perDay.values()].sort((a, b) => a.ts - b.ts).slice(0, 4)
+      .map((d) => ({ ts: d.ts, hasTime: d.hasTime, type: d.type, title: d.label || title, course, detail: title, src: d.src, m }));
+    const link = (e, label) => `<a href="${esc(gcalUrl(e))}" target="_blank" rel="noopener" title="Opens a filled-in event in Google Calendar; press Save there">${label}</a>`;
+    if (!doc.getElementById("bs-dates-css")) { const st = doc.createElement("style"); st.id = "bs-dates-css"; st.textContent = STRIP_CSS; doc.head.appendChild(st); }
+    const strip = doc.createElement("div");
+    strip.className = "bs-dates";
+    // no readable date: still one click to an event named after the mail, you pick the day in Google
+    strip.innerHTML = list.length ? list.map((e) => `<span><b>${esc(showWhen(e.ts, e.hasTime))}</b> ${esc(e.title === title ? "" : e.title)}${link(e, "+ Google Calendar")}</span>`).join("")
+      : `<span>${link({ title, course, detail: "", m }, "Add to Google Calendar")}</span>`;
+    body.parentNode.insertBefore(strip, body);
+  }
 
   // ---------- start ----------
   let updateQueued = false;
@@ -1440,8 +1573,17 @@
     if (!e.target.closest || !e.target.closest("#mailboxlist a, #layout-menu a.mail, #layout-menu a[href*='_task=mail']")) return;
     if ((panel && !panel.hidden) || (cal && !cal.hidden)) { closeCalendar(); closePanel(); }
   }, true);
+  if (rcmail.env.action === "show") annotateMail(document, rcmail);
+  document.addEventListener("load", (e) => {
+    if (e.target.id === "messagecontframe") try { annotateMail(e.target.contentDocument, e.target.contentWindow.rcmail); } catch (err) { console.warn("[webmail+] could not read the open mail", err); }
+  }, true);
+  const openFrame = document.querySelector("#messagecontframe");
+  try { if (openFrame?.contentDocument?.readyState === "complete") annotateMail(openFrame.contentDocument, openFrame.contentWindow.rcmail); } catch {}
   watchList();
   renderSide();
+  // first visit of the day: open the digest (untick "Show the digest once a day" in the sidebar to stop it)
+  if (settings.digestDaily && flat.length && (!rcmail.env.action || rcmail.env.action === "list") && ls.get("bs-digest-day", "") !== new Date().toDateString())
+    openView({ mode: "digest", span: "day" });
   setTimeout(() => refreshIndex(), 2500);
   setInterval(() => refreshIndex(), 10 * 60 * 1000);
   console.log("[webmail+] ready,", flat.length, "mails indexed");
