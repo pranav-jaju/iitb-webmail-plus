@@ -44,7 +44,9 @@ in one long list. Webmail+ fixes that from inside the page you already use. No n
 - **Competitions**: hackathons, challenges, contests and case comps in one place, without seminars
   and talks.
 - **Files finder**: every mail with an attachment, grouped by course, with direct downloads.
-- **Mute mailing lists** like `[S.Events]` so they stop cluttering the Inbox (nothing is deleted).
+- **Mute mailing lists** like `[S.Events]`, or **a sender** (from People or Notices), so they stop cluttering
+  the Inbox and the smart views. Nothing is deleted, search still finds them, and the sidebar lists what's
+  muted so you can undo it.
 - **Mark a whole view as read**, and keyboard shortcuts (press `?`).
 - **Minimal theme** for the whole webmail with light and dark mode. Untick "Webmail+ look" in the
   sidebar to get the stock design back.

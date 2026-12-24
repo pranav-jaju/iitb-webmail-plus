@@ -168,6 +168,12 @@
     (settings.courseAdd || []).forEach((c) => set.add(c));
     return new Set([...set].filter((c) => !off.has(c)));
   }
+  // a muted sender is gone from every view and the Inbox until unmuted; search still finds their mail
+  let mutedFrom = new Set(ls.get("bs-muted-from", []));
+  function setMutedFrom(email, on) {
+    if (on) { mutedFrom.add(email); sideOpen.lists = true; ls.set("bs-side-open", sideOpen); } else mutedFrom.delete(email); // open the list where you undo it
+    ls.set("bs-muted-from", [...mutedFrom]); applyMutes(); update();
+  }
   const courseCode = (s) => { const m = String(s).toUpperCase().match(/([A-Z]{2,3})\s*-?\s*(\d{3}[A-Z]?)/); return m ? m[1] + " " + m[2] : ""; };
 
   // muted tones so courses are told apart without the page getting loud
@@ -239,7 +245,8 @@
     const off = offeringOf(m.subj);
     return TA_CALL_RE.test(m.subj) || off === k || (!off && RESULT_RE.test(m.subj));
   }
-  const isMuted = (m) => mutedTags.has(m.tag) && !m.reach; // a TA call for your course gets through a muted list
+  const listMuted = (m) => mutedTags.has(m.tag) && !m.reach; // a TA call for your course gets through a muted list
+  const isMuted = (m) => listMuted(m) || mutedFrom.has(m.email); // a muted sender never does
   function makeMail(mbox, uid, [subj, from, ts, seen, att, email, flagged], mine) {
     let course = courseOf(subj, from);
     const sent = isSentBox(mbox);
@@ -1016,7 +1023,7 @@
     if (view.flagged) f.flagged = true;
     const hideMuted = settings.hideMuted && view.cat !== "notice" && !view.q && !view.comp && !view.flagged;
     let rows = flat.filter((m) => (view.cat === "all" ? view.q || !m.sent : m.cat === view.cat) && (!view.course || m.course === view.course) && (!view.who || personOf(m) === view.who) && (!view.comp || m.comp)
-      && !(hideMuted && isMuted(m)) && !(m.past && !view.q && !view.course && !view.flagged && view.mode !== "attachments") && matches(m, f));
+      && !(hideMuted && listMuted(m)) && !(!view.q && !view.flagged && mutedFrom.has(m.email)) && !(m.past && !view.q && !view.course && !view.flagged && view.mode !== "attachments") && matches(m, f));
     if (view.q && bodies.q === view.q && bodies.rows) {
       const have = new Set(rows.map((m) => m.mbox + ":" + m.uid));
       rows = rows.concat(bodies.rows.filter((m) => !have.has(m.mbox + ":" + m.uid) && (view.cat === "all" ? view.q || !m.sent : m.cat === view.cat)))
@@ -1031,7 +1038,7 @@
       <div class="bs-s">${hl(m.subj || "(no subject)")}</div>
       <div class="bs-tags">${m.course && !view.course ? courseChip(m.course) : ""}${m.att ? '<span class="bs-chip" style="margin:0">Files</span>' : ""}${m.mbox !== "INBOX" ? `<span class="bs-chip" style="margin:0">${esc(m.mbox)}</span>` : ""}${m.body ? '<span class="bs-chip" style="margin:0">in body</span>' : ""}</div>
       ${view.mode === "attachments" ? `<div class="bs-act"><a data-files="${i}">Show files</a></div><ul class="bs-files" data-fl="${i}"></ul>` : ""}
-      ${view.cat === "notice" && m.tag ? `<div class="bs-act"><a data-mute="${esc(m.tag)}">${mutedTags.has(m.tag) ? "Unmute" : "Mute"} [${esc(m.tag)}]</a></div>` : ""}</div></div>`;
+      ${(view.cat === "notice" || view.cat === "people") && !m.sent && (m.tag || m.email) ? `<div class="bs-act">${view.cat === "notice" && m.tag ? `<a data-mute="${esc(m.tag)}">${mutedTags.has(m.tag) ? "Unmute" : "Mute"} [${esc(m.tag)}]</a>` : ""}${m.email ? `<a data-mutefrom="${esc(m.email)}" title="${esc(m.email + " · " + mailsFrom(m.email) + " mails from this address")}">${mutedFrom.has(m.email) ? "Unmute" : "Mute"} sender</a>` : ""}</div>` : ""}</div></div>`;
   }
 
   function renderPanel() {
@@ -1074,7 +1081,7 @@
   function courseOverview(course) {
     const evs = upcoming(60).filter((e) => e.course === course);
     const people = new Map();
-    for (const m of flat) if (m.course === course) { const p = personOf(m); if (p && !/moodle|no-?reply/i.test(p)) people.set(p, (people.get(p) || 0) + 1); }
+    for (const m of flat) if (m.course === course && !mutedFrom.has(m.email)) { const p = personOf(m); if (p && !/moodle|no-?reply/i.test(p)) people.set(p, (people.get(p) || 0) + 1); }
     const top = [...people.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6);
     panelChecks = checks().filter((c) => c.course === course);
     let html = "";
@@ -1157,6 +1164,8 @@
     panel.querySelectorAll(".bs-r[data-i]").forEach((el) => (el.onclick = (ev) => {
       const mute = ev.target.closest("[data-mute]");
       if (mute) { ev.stopPropagation(); return setMuted(mute.dataset.mute, !mutedTags.has(mute.dataset.mute)); }
+      const mf = ev.target.closest("[data-mutefrom]");
+      if (mf) { ev.stopPropagation(); return setMutedFrom(mf.dataset.mutefrom, !mutedFrom.has(mf.dataset.mutefrom)); }
       const files = ev.target.closest("[data-files]");
       if (files) { ev.stopPropagation(); return showFiles(+files.dataset.files, files); }
       if (ev.target.closest(".bs-files")) return;
@@ -1377,7 +1386,7 @@
     const courseList = [...myCourseSet()].filter((c) => !isPastCourse(c)).sort().map(stat);
     const pastSems = semInfo.list.filter((s) => semStart(s.key) < semStart(semInfo.current)).reverse();
     const count = (pred) => flat.reduce((n, m) => n + (pred(m) ? 1 : 0), 0);
-    const unread = (cat) => count((m) => !m.seen && !m.sent && !m.past && (!cat || m.cat === cat) && !(settings.hideMuted && cat !== "notice" && isMuted(m)));
+    const unread = (cat) => count((m) => !m.seen && !m.sent && !m.past && (!cat || m.cat === cat) && !(settings.hideMuted && cat !== "notice" && listMuted(m)) && !mutedFrom.has(m.email));
     const cur = semInfo.list.find((s) => s.key === semInfo.current);
     const isOn = (k, course) => !!view && ((k === "calendar" && view.mode === "calendar") || (k === "digest" && view.mode === "digest") || (k === "attachments" && view.mode === "attachments")
       || (k === "comp" && view.comp) || (k === "flagged" && view.flagged) || (k === "unread" && view.unread && !view.q && view.cat === "all")
@@ -1395,7 +1404,7 @@
       ${item("course", "book", null, "Courses", 0, unread("course"))}
       ${item("notice", "bell", null, "Notices", 0, unread("notice"))}
       ${item("people", "user", null, "People", 0, unread("people"))}
-      ${item("comp", "trophy", null, "Competitions", 0, count((m) => m.comp && !m.seen))}
+      ${item("comp", "trophy", null, "Competitions", 0, count((m) => m.comp && !m.seen && !mutedFrom.has(m.email)))}
       ${item("unread", "inbox", null, "All unread", 0, unread())}
       ${item("attachments", "clip", null, "Files", 0, 0)}
       ${item("calendar", "cal", null, "Calendar", soon.length, 0)}
@@ -1412,7 +1421,9 @@
       <h4><span data-toggle="lists">${sideOpen.lists ? "▾" : "▸"} Mailing lists</span></h4>
       ${sideOpen.lists ? tagList.map(([t, n]) => `<div class="bs-i" data-tag="${esc(t)}" title="Click to ${mutedTags.has(t) ? "unmute" : "mute"}">
         <span class="n" style="${mutedTags.has(t) ? "opacity:.5;text-decoration:line-through" : ""}">${esc(t)}</span><span class="c">${n}</span></div>`).join("")
-        + `<div class="bs-more"><label><input type="checkbox" data-set="hideMuted" ${settings.hideMuted ? "checked" : ""}> Hide muted lists from Inbox</label></div>` : ""}
+        + `<div class="bs-more"><label><input type="checkbox" data-set="hideMuted" ${settings.hideMuted ? "checked" : ""}> Hide muted lists from Inbox</label></div>`
+        + (mutedFrom.size ? `<div class="bs-more" style="margin-top:6px">Muted senders · click to unmute</div>` + [...mutedFrom].sort().map((e) => `<div class="bs-i" data-unmutefrom="${esc(e)}" title="${esc(e)}">
+          <span class="n" style="opacity:.5;text-decoration:line-through">${esc(senderName(e))}</span></div>`).join("") : "") : ""}
       <div class="bs-more" style="margin-top:12px"><label><input type="checkbox" data-set="theme" ${settings.theme ? "checked" : ""}> Webmail+ look</label></div>
       <div class="bs-more"><label><input type="checkbox" data-set="digestDaily" ${settings.digestDaily ? "checked" : ""}> Show the digest once a day</label></div>`;
     side.querySelectorAll("[data-v]").forEach((el) => (el.onclick = () => {
@@ -1430,6 +1441,7 @@
     side.querySelectorAll("[data-ev]").forEach((el) => (el.onclick = () => showPop(allEvents()[+el.dataset.ev.slice(1)], el)));
     side.querySelectorAll("[data-toggle]").forEach((el) => (el.onclick = () => { sideOpen[el.dataset.toggle] = !sideOpen[el.dataset.toggle]; ls.set("bs-side-open", sideOpen); renderSide(); }));
     side.querySelectorAll("[data-editcourses]").forEach((el) => (el.onclick = coursesModal));
+    side.querySelectorAll("[data-unmutefrom]").forEach((el) => (el.onclick = () => setMutedFrom(el.dataset.unmutefrom, false)));
     side.querySelectorAll("[data-tag]").forEach((el) => (el.onclick = () => setMuted(el.dataset.tag, !mutedTags.has(el.dataset.tag))));
     side.querySelectorAll("[data-set]").forEach((el) => (el.onchange = () => { settings[el.dataset.set] = el.checked; saveSettings(); update(); }));
     const help = side.querySelector("[data-help]");
@@ -1519,7 +1531,12 @@
     update();
   }
 
-  // hide muted lists in the webmail's own message list
+  // how many mails one address sent: some offices share a no-reply address, and muting it mutes all of them
+  let fcFlat, fc;
+  const mailsFrom = (email) => { if (fcFlat !== flat) { fc = new Map(); for (const x of flat) fc.set(x.email, (fc.get(x.email) || 0) + 1); fcFlat = flat; } return fc.get(email) || 0; };
+  // the name they last wrote as, for the sidebar
+  const senderName = (email) => (flat.find((m) => m.email === email) || {}).from || email;
+  // hide muted lists and senders in the webmail's own message list
   function applyMutes() {
     const rows = document.querySelectorAll("#messagelist tbody tr");
     const on = settings.hideMuted && mutedTags.size;
@@ -1531,6 +1548,7 @@
         const rid = tr.id.replace(/^rcmrow/, ""), uid = (/^\d+$/.test(rid) ? rid : atobSafe(rid)).split("-")[0]; // newer Roundcube base64-encodes it
         hide = mutedTags.has(listTag(subj.trim())) && !byKey.get(box + ":" + uid)?.reach;
       }
+      if (!hide && mutedFrom.size && box === "INBOX") hide = mutedFrom.has((tr.querySelector(".fromto [title*='@'], .adr [title*='@']")?.title || "").toLowerCase());
       tr.classList.toggle("bs-muted-row", hide);
     }
   }
